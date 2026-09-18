@@ -9,12 +9,12 @@
 
 | 階段 | 狀態 |
 |---|---|
-| 資料管線（SGF 解析、棋盤引擎、memmap 打包） | ✅ 可用 |
-| 8:1:1 玩家切分 + 本地評分協定 | ✅ 可用 |
-| n-gram 布局比對 baseline | ✅ **val Top-5 97.50% / Top-1 92.25%** |
-| CNN + Transformer encoder | ⬜ W2–W3，見 [docs/ROADMAP.md](docs/ROADMAP.md) |
+| 資料管線（SGF 解析、棋盤引擎、memmap 打包） | 可用 |
+| 8:1:1 玩家切分 + 本地評分協定 | 可用 |
+| n-gram 布局比對 baseline | 可用，**val Top-5 97.50% / Top-1 92.25%** |
+| CNN + Transformer encoder | 未開始，W2–W3，見 [docs/ROADMAP.md](docs/ROADMAP.md) |
 
-> ### ⚠️ 先讀這段再決定要做什麼
+> ### 先讀這段再決定要做什麼
 >
 > 一個 **7 秒跑完、純 CPU、零神經網路** 的 TF-IDF 布局 n-gram baseline，
 > 在忠實複刻競賽協定的本地評分集上拿到 **Top-5 97.50%**（隨機 1.25%），
