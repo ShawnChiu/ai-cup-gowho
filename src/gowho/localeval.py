@@ -1,0 +1,186 @@
+"""Build a local mirror of the competition's evaluation protocol.
+
+Without this we would be tuning against the leaderboard, which allows a handful
+of submissions a day and no diagnostics.
+
+The mock files use the *exact* column layout of the official candidate pool and
+test questions, so the same inference code runs against both.
+
+Games per player are heavily skewed -- the median training player has 25 black
+games but 1,281 of them have 120 or more -- so the mock can use the real
+gallery size of 100 and still find its 400 candidates. Candidates are therefore
+drawn from players with at least ``gallery_size + max(query_sizes)`` black games,
+which also matches how the organisers must have built the real pool.
+
+The cost is real and worth knowing: because eligibility selects for prolific
+players, the 800 val+test candidates hold 35.6% of all games even though they are
+10% of the players. That is still the right trade -- validating a
+re-identification model on games whose player it trained on measures nothing --
+but it is why the 8:1:1 player split comes out as 57:21:21 by game.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from .data import GameStore
+from .sgf import moves_to_sgf
+from .utils.logging import get_logger
+
+MAX_QUERY_GAMES = 20
+
+CANDIDATE_COLUMNS = ["game_id", "player_id", "sgf_content", "color"]
+
+
+@dataclass
+class LocalEvalSet:
+    """Paths of a generated mock evaluation set."""
+
+    candidates_csv: Path
+    questions_csv: Path
+    answers_csv: Path
+
+    @classmethod
+    def at(cls, out_dir: str | Path, split: str = "val") -> LocalEvalSet:
+        """Paths for one split's mock set. ``val`` and ``test`` mirror Public/Private."""
+        out_dir = Path(out_dir) / split
+        return cls(
+            candidates_csv=out_dir / "candidates.csv",
+            questions_csv=out_dir / "questions.csv",
+            answers_csv=out_dir / "answers.csv",
+        )
+
+
+def build_local_eval(
+    store: GameStore,
+    out_dir: Path,
+    candidate_players: np.ndarray,
+    *,
+    split: str = "val",
+    gallery_size: int = 100,
+    query_sizes: tuple[int, ...] = (5, 10, 15, 20),
+    questions_per_size: int = 100,
+    black_only: bool = True,
+    unique_answers: bool = False,
+    seed: int = 0,
+) -> LocalEvalSet:
+    """Generate a mock candidate pool, question set and answer key.
+
+    ``candidate_players`` comes from :func:`gowho.splits.players_in` with
+    ``candidates_only=True``, so the identities here are guaranteed to be outside
+    the training split and to hold enough black games.
+    """
+    log = get_logger()
+    rng = np.random.default_rng(seed)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    meta = store.meta
+    pool = meta[meta["color"] == "B"] if black_only else meta
+    pool = pool[pool["player_idx"].isin(candidate_players)]
+
+    max_query = max(query_sizes)
+    needed = gallery_size + max_query
+    counts = pool.groupby("player_idx").size()
+    short = counts[counts < needed]
+    if len(short):
+        raise ValueError(
+            f"{len(short)} candidate(s) have fewer than {needed} games "
+            f"(fewest: {int(short.min())}); rebuild splits with a lower gallery_size"
+        )
+
+    chosen = np.asarray(candidate_players)
+    by_player = {int(p): idx.to_numpy() for p, idx in pool.groupby("player_idx").groups.items()}
+
+    gallery_rows: list[dict] = []
+    query_bank: dict[int, np.ndarray] = {}
+
+    for player in chosen:
+        rows = by_player[int(player)].copy()
+        rng.shuffle(rows)
+        gallery, query_pool = rows[:gallery_size], rows[gallery_size:]
+        query_bank[int(player)] = query_pool
+        for row in gallery:
+            gallery_rows.append(
+                {
+                    "game_id": meta.at[row, "game_id"],
+                    "player_id": meta.at[row, "player_id"],
+                    "sgf_content": moves_to_sgf(store.moves(row)),
+                    "color": meta.at[row, "color"],
+                }
+            )
+
+    candidates = pd.DataFrame(gallery_rows, columns=CANDIDATE_COLUMNS)
+
+    n_questions = len(query_sizes) * questions_per_size
+    if unique_answers:
+        # Mirrors the guess that the official 400 questions map one-to-one onto
+        # the 400 candidates. Only enable this to exercise gowho.matching.sinkhorn
+        # -- as the default it would bake in an assumption we have not verified.
+        if n_questions > len(chosen):
+            raise ValueError(
+                f"{n_questions} questions cannot have unique answers among {len(chosen)}"
+            )
+        answer_order = rng.permutation(chosen)[:n_questions]
+    else:
+        answer_order = rng.choice(chosen, size=n_questions, replace=True)
+
+    question_rows: list[dict] = []
+    answers: list[dict] = []
+    qid = 0
+    for size in query_sizes:
+        for _ in range(questions_per_size):
+            player = int(answer_order[qid])
+            available = query_bank[player]
+            picked = rng.choice(available, size=size, replace=False)
+
+            row = {"question_id": f"q_{qid:06d}", "num_games": size}
+            for slot in range(1, MAX_QUERY_GAMES + 1):
+                if slot <= size:
+                    game_row = picked[slot - 1]
+                    row[f"sgf_{slot}"] = moves_to_sgf(store.moves(game_row))
+                    row[f"color_{slot}"] = meta.at[game_row, "color"]
+                else:
+                    row[f"sgf_{slot}"] = ""
+                    row[f"color_{slot}"] = ""
+            question_rows.append(row)
+            answers.append(
+                {"question_id": row["question_id"], "player_id": meta.at[picked[0], "player_id"]}
+            )
+            qid += 1
+
+    columns = (
+        ["question_id", "num_games"]
+        + [f"sgf_{i}" for i in range(1, MAX_QUERY_GAMES + 1)]
+        + [f"color_{i}" for i in range(1, MAX_QUERY_GAMES + 1)]
+    )
+    questions = pd.DataFrame(question_rows, columns=columns)
+
+    paths = LocalEvalSet.at(out_dir, split)
+    paths.candidates_csv.parent.mkdir(parents=True, exist_ok=True)
+    candidates.to_csv(paths.candidates_csv, index=False)
+    questions.to_csv(paths.questions_csv, index=False)
+    pd.DataFrame(answers).to_csv(paths.answers_csv, index=False)
+
+    log.info(
+        "[%s] %d candidates x %d gallery games, %d questions -> %s",
+        split,
+        len(chosen),
+        gallery_size,
+        len(questions),
+        paths.candidates_csv.parent,
+    )
+    return paths
+
+
+def load_questions(path: Path) -> tuple[pd.DataFrame, list[list[str]]]:
+    """Read a question file (mock or official) into ``(meta, per_question_sgfs)``."""
+    df = pd.read_csv(path).fillna("")
+    sgfs = []
+    for _, row in df.iterrows():
+        n = int(row["num_games"])
+        sgfs.append([row[f"sgf_{i}"] for i in range(1, n + 1)])
+    return df[["question_id", "num_games"]], sgfs

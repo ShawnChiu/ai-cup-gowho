@@ -1,0 +1,29 @@
+inherits: data.yaml
+
+# Train / val / test at 8:1:1 over the 8,007 players -- by identity, never by
+# game. Stratified on candidate eligibility: a candidate needs
+# gallery_size + max(query_sizes) = 120 black games and only 1,281 players have
+# that many, so a plain random 10% slice would yield ~128 candidates instead of
+# the 400 the competition poses. val and test each take 400 eligible players
+# first, then fill to their 10% quota from the rest.
+split:
+  path: data/interim/splits.csv
+  ratios: [8, 1, 1]
+  seed: 0
+
+# Local mirror of the competition scoring protocol. val stands in for Public,
+# test for Private -- keep test untouched until the very end.
+eval:
+  out_dir: data/interim/local_eval
+  run_on: val
+  n_candidates: 400
+  gallery_size: 100
+  query_sizes: [5, 10, 15, 20]
+  questions_per_size: 100
+  # Mirrors the real data: candidates and queries are black games only.
+  black_only: true
+  # The official set has 400 questions and 400 candidates, which MIGHT be a
+  # bijection. Leaving this false keeps that unverified guess out of the mock;
+  # flip it on only to exercise gowho.matching.sinkhorn.
+  unique_answers: false
+  seed: 0
