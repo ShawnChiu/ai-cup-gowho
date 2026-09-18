@@ -100,3 +100,38 @@ def top_k_table(
     for i in range(k):
         table[f"top{i + 1}"] = ranked[:, i]
     return table
+
+
+def accuracy_by_group(
+    scores: np.ndarray,
+    candidate_ids: np.ndarray,
+    truth: np.ndarray,
+    candidate_groups: np.ndarray,
+    truth_groups: np.ndarray,
+    query_sizes: np.ndarray | None = None,
+    k: int = 5,
+) -> dict[object, EvalResult]:
+    """Evaluate each group using only candidates and questions in that group."""
+    candidate_groups = np.asarray(candidate_groups)
+    truth_groups = np.asarray(truth_groups)
+    if len(candidate_groups) != len(candidate_ids):
+        raise ValueError("candidate_groups must align with candidate_ids")
+    if len(truth_groups) != len(truth):
+        raise ValueError("truth_groups must align with truth")
+
+    results: dict[object, EvalResult] = {}
+    for group in np.unique(truth_groups):
+        candidate_mask = candidate_groups == group
+        question_mask = truth_groups == group
+        n_candidates = int(candidate_mask.sum())
+        if not n_candidates or not question_mask.any():
+            continue
+        sizes = None if query_sizes is None else np.asarray(query_sizes)[question_mask]
+        results[group.item() if hasattr(group, "item") else group] = top_k_accuracy(
+            scores[question_mask][:, candidate_mask],
+            np.asarray(candidate_ids)[candidate_mask],
+            np.asarray(truth)[question_mask],
+            query_sizes=sizes,
+            k=min(k, n_candidates),
+        )
+    return results

@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from gowho.evaluate import RANDOM_TOP5, top_k_accuracy, top_k_table
+from gowho.evaluate import RANDOM_TOP5, accuracy_by_group, top_k_accuracy, top_k_table
 
 
 def test_perfect_and_hopeless_scores():
@@ -59,3 +59,20 @@ def test_shape_mismatches_are_caught():
         top_k_accuracy(np.zeros((2, 3)), np.array(["a", "b"]), np.array(["a", "b"]))
     with pytest.raises(ValueError):
         top_k_accuracy(np.zeros((2, 2)), np.array(["a", "b"]), np.array(["a"]))
+
+
+def test_accuracy_by_group_restricts_candidates_and_questions():
+    candidates = np.array(["d0", "d1", "b0"])
+    scores = np.array([[0.1, 0.9, 0.0], [0.0, 0.1, 0.9]])
+    truth = np.array(["d1", "b0"])
+    results = accuracy_by_group(
+        scores,
+        candidates,
+        truth,
+        np.array(["D", "D", "B"]),
+        np.array(["D", "B"]),
+    )
+
+    assert set(results) == {"D", "B"}
+    assert results["D"].top1 == 1.0
+    assert results["B"].top1 == 1.0
