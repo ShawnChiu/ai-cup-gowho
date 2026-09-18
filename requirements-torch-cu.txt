@@ -1,4 +1,4 @@
-# Training box (Windows native, RTX 3070 Ti 8 GB).
+# Machines with an NVIDIA GPU (the current training box is an RTX 3070 Ti, 8 GB).
 #
 # Check https://pytorch.org/get-started/locally/ for the CUDA build that matches
 # the installed driver and update the index-url below if it has moved on.

@@ -4,7 +4,7 @@
 #   bash scripts/sync_to_trainer.sh user@windows-box [remote-repo-path]
 #
 # Only the packed data moves (~440 MB + ~120 MB of mock eval sets); the raw CSVs
-# stay on the laptop. Code travels through git, not this script.
+# stay on the machine that packed them. Code travels through git, not this script.
 set -euo pipefail
 
 REMOTE="${1:?usage: sync_to_trainer.sh <user@host> [remote-repo-path]}"

@@ -1,4 +1,4 @@
-# Cross-platform base environment (linux-64 dev laptop + win-64 training box).
+# Cross-platform base environment (linux-64 / win-64 / osx-arm64).
 #
 # PyTorch is deliberately NOT here: the conda-forge GPU builds are less reliable
 # than the official wheels, and the two machines need different builds anyway.
@@ -6,8 +6,8 @@
 #
 #   conda env create -f environment.yml
 #   conda activate gowho
-#   pip install -r requirements-torch-cpu.txt   # laptop
-#   pip install -r requirements-torch-cu.txt    # 3070 Ti box
+#   pip install -r requirements-torch-cpu.txt   # no NVIDIA GPU
+#   pip install -r requirements-torch-cu.txt    # NVIDIA GPU
 #   pip install -e .
 name: gowho
 channels:

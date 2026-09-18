@@ -1,25 +1,27 @@
-# Thin convenience wrapper for the dev laptop.
-# All real logic lives in `python -m gowho.cli`, so the Windows training box can
-# call the same commands without needing make.
+# Thin convenience wrapper for Linux/macOS.
+# All real logic lives in `python -m gowho.cli`, so Windows runs the same
+# commands without needing make -- see the command table in README.md.
 #
-# miniforge here is the pacman package at /opt/miniforge and is NOT on PATH
-# until you run `conda init zsh` once. Until then, use:
-#   source /opt/miniforge/etc/profile.d/conda.sh && conda activate gowho
+# Every target assumes the `gowho` env is already active. If `conda` is not on
+# PATH, see "conda 不在 PATH 上?" in README.md.
 
-CONDA_SH := /opt/miniforge/etc/profile.d/conda.sh
-ARCHIVE  ?= $(HOME)/Downloads/aicup2026_go_training\(1\).tar.xz
-PY       := python -m gowho.cli
+ARCHIVE ?= $(HOME)/Downloads/aicup2026_go_training\(1\).tar.xz
+PY      := python -m gowho.cli
 
-.PHONY: help env install data dataset splits eval-split ngram smoke train test lint fmt hooks clean
+.PHONY: help env install install-cuda data dataset splits eval-split ngram smoke train test lint fmt hooks clean
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-12s\033[0m %s\n", $$1, $$2}'
 
 env: ## create the conda env (run once)
-	. $(CONDA_SH) && conda env create -f environment.yml
+	conda env create -f environment.yml
 
 install: ## install torch (cpu) + the package in editable mode
 	pip install -r requirements-torch-cpu.txt
+	pip install -e .
+
+install-cuda: ## same, but the CUDA torch build (GPU box)
+	pip install -r requirements-torch-cu.txt
 	pip install -e .
 
 hooks: ## install pre-commit hooks
@@ -43,7 +45,7 @@ ngram: ## run the opening-ngram baseline against the local eval
 smoke: ## end-to-end CPU smoke run (small subset, no GPU)
 	$(PY) train --config configs/smoke.yaml
 
-train: ## full training run (intended for the 3070 Ti box)
+train: ## full training run (intended for the GPU box)
 	$(PY) train --config configs/baseline_cnn.yaml
 
 test: ## run the test suite
