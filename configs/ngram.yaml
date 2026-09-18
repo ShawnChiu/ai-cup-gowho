@@ -1,0 +1,13 @@
+inherits: local_eval.yaml
+
+# W1 floor baseline: opening repertoire as a bag of n-grams, TF-IDF, cosine.
+# Pure CPU, runs on the laptop. If this cannot beat the 1.25% random baseline
+# then the data pipeline or the scoring protocol is wrong -- fix that first.
+ngram:
+  n_opening: 30
+  # Which n-gram orders over (ply_index, point) tokens to include.
+  orders: [1, 2, 3]
+  min_df: 2
+  sublinear_tf: true
+  # Aggregate query games into one vector, or score game-by-game and pool.
+  query_aggregation: mean
