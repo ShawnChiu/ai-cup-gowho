@@ -44,6 +44,7 @@ Windows 沒有 make，直接用右欄指令，行為完全相同：
 | 切分 | `make splits` | `python -m gowho.cli make-splits --config configs/local_eval.yaml` |
 | 評分集 | `make eval-split` | `python -m gowho.cli make-eval --config configs/local_eval.yaml` |
 | baseline | `make ngram` | `python -m gowho.cli ngram --config configs/ngram.yaml` |
+| 同棋力玩家評估 | — | `python -m gowho.cli rank-eval --config configs/ngram.yaml` |
 | 測試 | `make test` | `pytest` |
 
 以下逐步說明每一步的產出與該看到的輸出。
@@ -177,6 +178,15 @@ Top-1 92.25%   Top-5 97.50%   (n=400, random Top-5 = 1.25%)
 ```bash
 python -m gowho.cli ngram --config configs/ngram.yaml --set ngram.n_opening=10
 ```
+
+要測「同棋力的不同玩家」而不是把十個棋力混在一起，執行：
+
+```powershell
+python -m gowho.cli rank-eval --config configs/ngram.yaml
+```
+
+這會先印出全部棋力的 Top-1/Top-5，再依序印出 D、C、B、A、1D 到 6D
+的結果；每個等級只用該等級的候選玩家互相比較。
 
 test split 留到最後才碰（`--set eval.run_on=test`）。
 

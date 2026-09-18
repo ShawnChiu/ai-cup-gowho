@@ -15,10 +15,11 @@ import argparse
 import sys
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
-from .data import GameStore, build_store
-from .evaluate import top_k_accuracy
+from .data import RANKS, GameStore, build_store
+from .evaluate import accuracy_by_group, top_k_accuracy
 from .localeval import LocalEvalSet, build_local_eval, load_questions
 from .splits import build_splits, load_splits, players_in
 from .utils.config import load_config
@@ -124,6 +125,56 @@ def cmd_ngram(cfg) -> None:
     log.info("opening n-gram baseline [%s split]\n%s", split, result)
 
 
+def cmd_rank_eval(cfg) -> None:
+    """Measure identification among players of the same rank."""
+    from .baselines.ngram import OpeningNgramMatcher
+
+    log = setup_logging()
+    split = cfg.dotted("eval.run_on", "val")
+    paths = LocalEvalSet.at(cfg.get_path("eval.out_dir"), split)
+    store = GameStore.open(cfg.get_path("data.store_dir"))
+    if not paths.candidates_csv.exists():
+        raise SystemExit(f"{paths.candidates_csv} missing; run `make eval-split` first")
+
+    candidates = pd.read_csv(paths.candidates_csv)
+    by_player = {
+        pid: group["sgf_content"].tolist()
+        for pid, group in candidates.groupby("player_id", sort=True)
+    }
+    matcher = OpeningNgramMatcher(
+        n_opening=cfg.dotted("ngram.n_opening", 30),
+        orders=tuple(cfg.dotted("ngram.orders", [1, 2, 3])),
+        min_df=cfg.dotted("ngram.min_df", 2),
+        sublinear_tf=cfg.dotted("ngram.sublinear_tf", True),
+    ).fit(by_player)
+
+    meta, question_sgfs = load_questions(paths.questions_csv)
+    scores = matcher.score(question_sgfs)
+    answers = pd.read_csv(paths.answers_csv)
+    truth = answers.set_index("question_id").loc[meta["question_id"], "player_id"].to_numpy()
+    player_rank = store.meta.drop_duplicates("player_id").set_index("player_id")["rank"]
+    candidate_ranks = np.asarray([player_rank[pid] for pid in matcher.candidate_ids])
+    truth_ranks = np.asarray([player_rank[pid] for pid in truth])
+    query_sizes = meta["num_games"].to_numpy()
+
+    all_result = top_k_accuracy(scores, matcher.candidate_ids, truth, query_sizes=query_sizes)
+    log.info("opening n-gram baseline [%s split, all ranks]\n%s", split, all_result)
+
+    grouped = accuracy_by_group(
+        scores,
+        matcher.candidate_ids,
+        truth,
+        candidate_ranks,
+        truth_ranks,
+        query_sizes=query_sizes,
+    )
+    for rank in RANKS:
+        if rank in grouped:
+            log.info("same-rank players [%s]\n%s", rank, grouped[rank])
+        else:
+            log.info("same-rank players [%s]: no questions or candidates", rank)
+
+
 def cmd_train(cfg) -> None:
     raise SystemExit(
         "training is not implemented yet -- that is the W2-W3 milestone.\n"
@@ -137,6 +188,7 @@ COMMANDS = {
     "make-splits": cmd_make_splits,
     "make-eval": cmd_make_eval,
     "ngram": cmd_ngram,
+    "rank-eval": cmd_rank_eval,
     "train": cmd_train,
 }
 
