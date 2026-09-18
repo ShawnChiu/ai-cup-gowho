@@ -1,0 +1,19 @@
+seed: 0
+
+data:
+  raw_dir: data/raw/training
+  store_dir: data/processed/train
+  chunk_size: 20000
+  # Set to an int to pack only the first N rows of each rank file (smoke runs).
+  limit_per_file: null
+
+features:
+  k_plies: 32
+  # Fuseki is the most stereotyped part of a game, so half the ply budget goes
+  # to the opening.
+  opening_moves: 60
+  opening_fraction: 0.5
+  # none      -- keep raw orientation (black's opening corner is a habit signal)
+  # canonical -- normalise every game to one frame, pair with opening_features
+  # random_d4 -- classic augmentation; expected to *hurt* here, kept for ablation
+  orientation: none
