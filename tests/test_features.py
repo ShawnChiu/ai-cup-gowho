@@ -1,0 +1,92 @@
+import numpy as np
+import pytest
+
+from gowho import features as F
+from gowho.sgf import coord_to_point as P
+
+
+def simple_game(n=60):
+    """A legal, spread-out game: stones on distinct points, no contact fights."""
+    points = [P(r, c) for r in range(2, 17, 2) for c in range(2, 17, 2)]
+    return np.array(points[:n], np.uint16)
+
+
+def test_plane_shape_and_channel_meanings():
+    moves = simple_game()
+    plies = np.array([0, 2, 10], np.int32)
+    x = F.game_planes(moves, plies, me_is_black=True)
+
+    assert x.shape == (3, F.NUM_CHANNELS, 19, 19)
+    assert x[0, F.C_ME].sum() == 0  # empty board before move 0
+    assert x[2, F.C_ME].sum() == 5  # black has played plies 0,2,4,6,8
+    assert x[2, F.C_THEM].sum() == 5
+    assert x[2, F.C_PLAYED].sum() == 1
+    assert x[2, F.C_PLAYED].ravel()[moves[10]] == 1
+    assert x[:, F.C_IS_BLACK].min() == 1  # constant plane, black
+    assert x[:, F.C_ONES].min() == 1
+
+
+def test_white_perspective_swaps_me_and_them():
+    moves = simple_game()
+    black = F.game_planes(moves, np.array([10], np.int32), me_is_black=True)
+    white = F.game_planes(moves, np.array([11], np.int32), me_is_black=False)
+    # at ply 10 black has 5 stones; at ply 11 black has 6 and white 5
+    assert black[0, F.C_ME].sum() == 5
+    assert white[0, F.C_ME].sum() == 5  # white's own stones
+    assert white[0, F.C_THEM].sum() == 6
+    assert white[0, F.C_IS_BLACK].max() == 0
+
+
+def test_plies_must_be_the_players_own_turns():
+    moves = simple_game()
+    with pytest.raises(ValueError):
+        F.game_planes(moves, np.array([1], np.int32), me_is_black=True)
+    with pytest.raises(ValueError):
+        F.game_planes(moves, np.array([2], np.int32), me_is_black=False)
+
+
+def test_history_planes_hold_the_four_previous_moves():
+    moves = simple_game()
+    x = F.game_planes(moves, np.array([10], np.int32), me_is_black=True)[0]
+    for h in range(F.N_HISTORY):
+        assert x[F.C_HISTORY + h].ravel()[moves[10 - 1 - h]] == 1
+
+
+def test_d4_is_a_group_and_identity_is_a_no_op():
+    moves = simple_game(20)
+    assert np.array_equal(F.apply_d4(moves, 0), moves)
+    seen = {tuple(F.apply_d4(moves, k).tolist()) for k in range(8)}
+    assert len(seen) == 8  # this position has no accidental symmetry
+
+
+def test_canonical_transform_is_orientation_invariant():
+    moves = simple_game(20)
+    canon = F.apply_d4(moves, F.canonical_transform(moves))
+    for k in range(8):
+        rotated = F.apply_d4(moves, k)
+        assert np.array_equal(F.apply_d4(rotated, F.canonical_transform(rotated)), canon)
+
+
+def test_sample_plies_stays_on_side_and_oversamples_the_opening():
+    rng = np.random.default_rng(0)
+    plies = F.sample_plies(200, me_is_black=True, k=32, rng=rng)
+    assert len(plies) == 32
+    assert (plies % 2 == 0).all()
+    assert (np.diff(plies) >= 0).all()
+    assert (plies < 60).sum() >= 16
+
+    white = F.sample_plies(200, me_is_black=False, k=32, rng=rng)
+    assert (white % 2 == 1).all()
+
+
+def test_sample_plies_handles_a_game_shorter_than_the_quota():
+    rng = np.random.default_rng(0)
+    assert len(F.sample_plies(12, me_is_black=True, k=32, rng=rng)) == 32
+
+
+def test_opening_features_are_bounded_and_orientation_sensitive():
+    moves = simple_game(30)
+    feats = F.opening_features(moves)
+    assert feats.shape == (8,)
+    assert np.isfinite(feats).all()
+    assert not np.allclose(feats, F.opening_features(F.apply_d4(moves, 2)))
