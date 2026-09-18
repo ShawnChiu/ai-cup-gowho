@@ -2,14 +2,14 @@
 
 The SGF records only give us moves, so board state has to be reconstructed by
 replaying. At the training throughput we need (~5,000 positions/second to keep
-the 3070 Ti fed) this is the hot path, hence numba.
+a GPU fed) this is the hot path, hence numba.
 
 Two things keep it fast:
 
 * a game is replayed **once** and all requested plies are snapshotted in that
   single pass -- replaying from move 0 for each sampled ply would be ~10x worse;
-* ``cache=True`` persists the JIT output to disk. The Windows training box uses
-  spawn-based DataLoader workers, so without it every worker would pay the
+* ``cache=True`` persists the JIT output to disk. Where DataLoader workers are
+  spawned rather than forked (Windows), without it every worker would pay the
   compile cost on startup.
 
 ``tests/reference_board.py`` holds an independent, deliberately naive

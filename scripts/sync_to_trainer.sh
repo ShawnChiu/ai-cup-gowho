@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Push the packed store and the local eval sets to the training box.
 #
-#   bash scripts/sync_to_trainer.sh user@windows-box [remote-repo-path]
+#   bash scripts/sync_to_trainer.sh user@gpu-box [remote-repo-path]
 #
 # Only the packed data moves (~440 MB + ~120 MB of mock eval sets); the raw CSVs
 # stay on the machine that packed them. Code travels through git, not this script.

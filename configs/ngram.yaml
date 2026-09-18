@@ -1,7 +1,7 @@
 inherits: local_eval.yaml
 
 # W1 floor baseline: opening repertoire as a bag of n-grams, TF-IDF, cosine.
-# Pure CPU, runs on the laptop. If this cannot beat the 1.25% random baseline
+# Pure CPU, no GPU needed. If this cannot beat the 1.25% random baseline
 # then the data pipeline or the scoring protocol is wrong -- fix that first.
 ngram:
   n_opening: 30

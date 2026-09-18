@@ -1,7 +1,7 @@
 """Command line entry point.
 
 All real work is reachable as ``python -m gowho.cli <command> --config <yaml>``
-so the Windows training box runs exactly the same commands as the Linux laptop;
+so every machine runs exactly the same commands regardless of platform;
 the Makefile is only a local convenience wrapper.
 
 The ``if __name__ == "__main__"`` guard at the bottom is load-bearing: Windows

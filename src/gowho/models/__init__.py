@@ -1,6 +1,6 @@
 """Model components (W2-W3 milestone -- see docs/ROADMAP.md).
 
-Target shape, sized for the 3070 Ti's 8 GB:
+Target shape, sized for an 8 GB GPU:
 
     encoder.py   8 pre-activation residual blocks x 128ch over 19x19 -> 256-d per position
     sequence.py  4-layer Transformer over the K sampled plies -> 256-d per game

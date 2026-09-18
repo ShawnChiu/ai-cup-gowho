@@ -76,9 +76,10 @@ pre-commit install      # 選用；含 nbstripout，notebook 不會產生無法 
 <summary><b>conda 不在 PATH 上？</b></summary>
 
 - **Windows**：用開始選單的 *Miniforge Prompt*，或跑一次 `conda init powershell` 再重開視窗。
-- **Arch Linux**：miniforge 是 pacman 套件、裝在 `/opt/miniforge`，預設不在 PATH。
-  跑一次 `/opt/miniforge/bin/conda init zsh`，或在腳本裡 `source /opt/miniforge/etc/profile.d/conda.sh`。
-- **macOS / 其他 Linux**：官方 installer 通常已處理好。
+- **Linux**：若 conda 是由系統套件管理器安裝的，通常會落在 `/opt` 底下而不進 PATH。
+  跑一次 `<安裝路徑>/bin/conda init <你的 shell>`，或在腳本裡
+  `source <安裝路徑>/etc/profile.d/conda.sh`。
+- **macOS / 其他**：官方 installer 通常已處理好。
 </details>
 
 ### 步驟 2 — 驗證環境（不需要資料）
@@ -266,7 +267,7 @@ tests/
 ### 兩個值得知道的實作決定
 
 **棋盤引擎用 numba，一盤只重放一次。** 特徵建構實測 **126,484 盤面/秒/核心**，
-餵滿 3070 Ti 只需要約 5,000 盤面/秒 —— 快了 25 倍，DataLoader 不會成為瓶頸。
+訓練時只需要約 5,000 盤面/秒就能餵滿 GPU —— 快了 25 倍，DataLoader 不會成為瓶頸。
 `cache=True` 是必要的：Windows 的 DataLoader 用 spawn，每個 worker 都會重新 JIT。
 
 **棋步顏色不存。** 已驗證黑白嚴格交替、首手為黑、無 pass，所以 ply `t` 的顏色由 `t % 2` 決定。

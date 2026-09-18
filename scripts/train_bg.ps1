@@ -1,4 +1,4 @@
-# Start a detached training run on the Windows box.
+# Start a detached training run on Windows.
 #
 #   .\scripts\train_bg.ps1 -Config configs\baseline_cnn.yaml -Name baseline-01
 #

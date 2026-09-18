@@ -1,7 +1,7 @@
 """Repository paths.
 
 Everything is derived from the repo root rather than the working directory so
-the same config files work on the Linux laptop and the Windows training box.
+the same config files work on every machine and from any working directory.
 """
 
 from __future__ import annotations

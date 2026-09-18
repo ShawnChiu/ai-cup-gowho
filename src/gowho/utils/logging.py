@@ -1,4 +1,4 @@
-"""Logging that behaves the same over SSH on Windows as it does locally."""
+"""Logging that behaves the same over SSH as it does locally."""
 
 from __future__ import annotations
 
@@ -10,9 +10,8 @@ from pathlib import Path
 def setup_logging(level: str = "INFO", log_file: Path | None = None) -> logging.Logger:
     """Configure the ``gowho`` logger, optionally tee-ing to ``log_file``.
 
-    Training on the Windows box runs detached with stdout redirected to a file
-    and followed with ``Get-Content -Wait``, so handlers are flushed eagerly and
-    the format stays greppable.
+    A detached training run redirects stdout to a file that someone then tails,
+    so handlers are flushed eagerly and the format stays greppable.
     """
     logger = logging.getLogger("gowho")
     logger.setLevel(level.upper())
