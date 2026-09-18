@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Extract the competition archive into data/raw/.
 #
-#   bash scripts/prepare_data.sh ~/Downloads/aicup2026_go_training\(1\).tar.xz
+#   bash scripts/prepare_data.sh ~/Downloads/aicup2026_go_training.tar.xz
 #
 # The archive was authored on macOS, so it carries AppleDouble ._* sidecar files
 # that we drop. Expected result: data/raw/training/train_{A,B,C,D,1D..6D}.csv,

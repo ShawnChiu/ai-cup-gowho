@@ -5,7 +5,7 @@
 # Every target assumes the `gowho` env is already active. If `conda` is not on
 # PATH, see "conda 不在 PATH 上?" in README.md.
 
-ARCHIVE ?= $(HOME)/Downloads/aicup2026_go_training\(1\).tar.xz
+ARCHIVE ?= $(HOME)/Downloads/aicup2026_go_training.tar.xz
 PY      := python -m gowho.cli
 
 .PHONY: help env install install-cuda data dataset splits eval-split ngram smoke train test lint fmt hooks clean

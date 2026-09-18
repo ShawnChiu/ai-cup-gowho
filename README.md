@@ -31,7 +31,7 @@
 ## 快速開始
 
 新機器從 clone 到跑出 baseline 約 15 分鐘（conda solve 佔一半）。需要兩樣東西：
-這個 repo，以及從 AIdea 下載的 `aicup2026_go_training(1).tar.xz`（約 440 MB）。
+這個 repo，以及從 AIdea 下載的 `aicup2026_go_training.tar.xz`（約 440 MB）。
 **資料不在 git 裡，也不該在** —— 見「開發約定」。
 
 所有工作邏輯都在 `python -m gowho.cli`，Makefile 只是 Linux/macOS 的薄包裝。
@@ -94,7 +94,7 @@ make test        # 或 pytest
 ### 步驟 3 — 解壓原始資料
 
 ```bash
-make data ARCHIVE=~/Downloads/aicup2026_go_training\(1\).tar.xz
+make data ARCHIVE=~/Downloads/aicup2026_go_training.tar.xz
 ```
 
 Windows（PowerShell，Windows 10 以後內建 bsdtar）：
