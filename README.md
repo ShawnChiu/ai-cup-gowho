@@ -28,72 +28,171 @@
 
 ---
 
-## 環境安裝
+## 快速開始
+
+新機器從 clone 到跑出 baseline 約 15 分鐘（conda solve 佔一半）。需要兩樣東西：
+這個 repo，以及從 AIdea 下載的 `aicup2026_go_training(1).tar.xz`（約 440 MB）。
+**資料不在 git 裡，也不該在** —— 見「開發約定」。
+
+所有工作邏輯都在 `python -m gowho.cli`，Makefile 只是 Linux/macOS 的薄包裝。
+Windows 沒有 make，直接用右欄指令，行為完全相同：
+
+| 工作 | Linux / macOS | 所有平台（含 Windows） |
+|---|---|---|
+| 解壓資料 | `make data ARCHIVE=<路徑>` | `tar -xf <archive> -C data/raw --exclude "._*"` |
+| 打包 | `make dataset` | `python -m gowho.cli build-dataset --config configs/data.yaml` |
+| 切分 | `make splits` | `python -m gowho.cli make-splits --config configs/local_eval.yaml` |
+| 評分集 | `make eval-split` | `python -m gowho.cli make-eval --config configs/local_eval.yaml` |
+| baseline | `make ngram` | `python -m gowho.cli ngram --config configs/ngram.yaml` |
+| 測試 | `make test` | `pytest` |
+
+以下逐步說明每一步的產出與該看到的輸出。
+
+### 步驟 1 — 建環境
 
 PyTorch 刻意不放在 `environment.yml` 裡：conda-forge 的 GPU build 不如官方 wheel 可靠，
-而且兩台機器需要不同的 build。
-
-### 開發機（Arch Linux，無 NVIDIA）
-
-miniforge 是 pacman 套件、裝在 `/opt/miniforge`，**預設不在 PATH**。跑一次：
+而且 CPU 機器與 GPU 機器需要不同的 build。
 
 ```bash
-/opt/miniforge/bin/conda init zsh   # 之後就能直接用 conda
-```
-
-在那之前（或寫進腳本時）用：
-
-```bash
-source /opt/miniforge/etc/profile.d/conda.sh
-```
-
-然後：
-
-```bash
-make env                                    # conda env create -f environment.yml
+conda env create -f environment.yml     # python 3.11 + numpy / pandas / numba / sklearn …
 conda activate gowho
-make install                                # torch (cpu) + pip install -e .
-make hooks                                  # pre-commit
 ```
 
-### 訓練機（Windows 原生，RTX 3070 Ti）
+接著依機器選一個 torch：
 
-用 Miniforge Prompt 或 `conda init powershell` 後的 PowerShell：
+| 機器 | 指令 |
+|---|---|
+| 無 NVIDIA GPU（開發、跑 baseline） | `pip install -r requirements-torch-cpu.txt` |
+| 有 NVIDIA GPU（訓練機） | 先到 [pytorch.org](https://pytorch.org) 確認 CUDA build，再 `pip install -r requirements-torch-cu.txt` |
 
-```powershell
-conda env create -f environment.yml
-conda activate gowho
-pip install -r requirements-torch-cu.txt    # 先到 pytorch.org 確認 CUDA build
+最後：
+
+```bash
 pip install -e .
+pre-commit install      # 選用；含 nbstripout，notebook 不會產生無法 review 的 diff
 ```
 
-Windows 端沒有 make，直接呼叫 CLI（所有工作邏輯都在裡面，指令與 Linux 相同）：
+<details>
+<summary><b>conda 不在 PATH 上？</b></summary>
+
+- **Windows**：用開始選單的 *Miniforge Prompt*，或跑一次 `conda init powershell` 再重開視窗。
+- **Arch Linux**：miniforge 是 pacman 套件、裝在 `/opt/miniforge`，預設不在 PATH。
+  跑一次 `/opt/miniforge/bin/conda init zsh`，或在腳本裡 `source /opt/miniforge/etc/profile.d/conda.sh`。
+- **macOS / 其他 Linux**：官方 installer 通常已處理好。
+</details>
+
+### 步驟 2 — 驗證環境（不需要資料）
+
+```bash
+make test        # 或 pytest
+```
+
+**預期**：`39 passed`。測試完全自給自足，不碰 `data/` —— 其中 `tests/reference_board.py`
+是獨立的 naive 圍棋實作，用來交叉驗證 numba 版的 `board.py`。
+這步過了代表環境沒問題，再去動 1.3 GB 的資料。
+
+### 步驟 3 — 解壓原始資料
+
+```bash
+make data ARCHIVE=~/Downloads/aicup2026_go_training\(1\).tar.xz
+```
+
+Windows（PowerShell，Windows 10 以後內建 bsdtar）：
 
 ```powershell
-python -m gowho.cli build-dataset --config configs/data.yaml
+mkdir -Force data\raw
+tar -xf <archive>.tar.xz -C data\raw --exclude "._*"
 ```
 
-長時訓練透過 SSH 且沒有 tmux，用 `scripts/train_bg.ps1` 背景啟動並 tail log。
+`--exclude "._*"` 是必要的：壓縮檔在 macOS 上製作，帶有 AppleDouble sidecar 檔。
 
----
+**產出**：`data/raw/training/train_{A,B,C,D,1D,2D,3D,4D,5D,6D}.csv` —— **10 個檔、1.3 GB**，每檔 100,000 列。
+`make data` 會印 `done: 10 csv files`，檔數不對會警告。
 
-## 資料流程
+### 步驟 4 — 打包成 memmap store
 
 ```bash
-make data          # 解壓 tar.xz -> data/raw/training/   (1.3 GB, 10 個 CSV)
-make dataset       # 打包成 memmap                        (440 MB, 約 1 分鐘)
-make splits        # 8:1:1 玩家切分
-make eval-split    # 產生 val / test 的 mock 候選庫與題目
-make ngram         # 跑 baseline
-make test          # pytest
+make dataset
 ```
 
-打包後只需要把 `data/processed/train/`（440 MB）同步到訓練機，
-不必在兩台機器各放一份 1.3 GB 的原始 CSV：
+**耗時約 1 分鐘**（逐 chunk 讀，記憶體不會爆）。**產出** `data/processed/train/`，共 440 MB：
+
+| 檔案 | 大小 | 內容 |
+|---|---|---|
+| `moves.u16` | 424 MB | 所有對局的著手串接，uint16 點位索引 |
+| `offsets.i64` | 7.6 MB | int64，長度 `n_games + 1` |
+| `meta.parquet` | 8.9 MB | `player_id, game_id, rank, color, n_moves, player_idx, rank_idx` |
+
+**預期最後一行**：`games=1000000 players=8007 ranks=10`。
+
+> 想先確認管線通不通，用 `--set data.limit_per_file=5000` 只打包每檔前 5000 列。
+
+### 步驟 5 — 切分與本地評分集
 
 ```bash
-bash scripts/sync_to_trainer.sh user@windows-box
+make splits
+make eval-split
 ```
+
+`make splits` **產出** `data/interim/splits.csv`（152 KB；`player_idx, split, is_candidate, n_black_games`），並印出：
+
+```
+train  6405 players (80.0%),  573404 games (57.3%),   0 candidates
+val     801 players (10.0%),  213222 games (21.3%), 400 candidates
+test    801 players (10.0%),  213374 games (21.3%), 400 candidates
+```
+
+`make eval-split` **產出** `data/interim/local_eval/{val,test}/`，合計約 118 MB：
+
+| 檔案 | 大小（val） | 內容 |
+|---|---|---|
+| `candidates.csv` | 55 MB | 400 候選 × 100 盤 gallery，官方欄位格式 |
+| `questions.csv` | 6.8 MB | 400 題，`question_id, num_games, sgf_1…sgf_20, color_1…color_20` |
+| `answers.csv` | 10 KB | 正解；官方不會給，只用於本地評分 |
+
+兩個 split 各印一行 `[val] 400 candidates x 100 gallery games, 400 questions -> …`。
+seed 固定（val 用 0、test 用 1），任何機器產出的檔案都相同。
+
+### 步驟 6 — 跑 baseline
+
+```bash
+make ngram
+```
+
+**耗時 7 秒**，純 CPU。預設跑 val split，**預期輸出**：
+
+```
+fitting on 400 candidates
+opening n-gram baseline [val split]
+Top-1 92.25%   Top-5 97.50%   (n=400, random Top-5 = 1.25%)
+   5 query games: Top-1 85.00%  Top-5 94.00%  (n=100)
+  10 query games: Top-1 91.00%  Top-5 96.00%  (n=100)
+  15 query games: Top-1 95.00%  Top-5 100.00%  (n=100)
+  20 query games: Top-1 98.00%  Top-5 100.00%  (n=100)
+```
+
+數字對得上就代表整條管線在新機器上重現成功。試變化不要改 config 檔，用 `--set`：
+
+```bash
+python -m gowho.cli ngram --config configs/ngram.yaml --set ngram.n_opening=10
+```
+
+test split 留到最後才碰（`--set eval.run_on=test`）。
+
+### 訓練機可以跳過步驟 3–5
+
+打包後只需要把 `data/processed/train/`（440 MB）與 `data/interim/`（118 MB）同步過去，
+不必在兩台機器各放一份 1.3 GB 的原始 CSV。在已經跑完管線的機器上：
+
+```bash
+bash scripts/sync_to_trainer.sh user@gpu-box [遠端 repo 路徑]
+```
+
+訓練機自己只要做步驟 1–2（torch 裝 cu 版）。程式碼走 git，不走這個腳本。
+Windows 端若透過 SSH 跑長時訓練又沒有 tmux，用 `scripts/train_bg.ps1` 背景啟動並 tail log。
+
+> `make smoke` 與 `make train` 目前會失敗：`configs/smoke.yaml`、`configs/baseline_cnn.yaml`
+> 還不存在，`cli train` 本身也還是 stub。那是 W2–W3 的里程碑，見 [docs/ROADMAP.md](docs/ROADMAP.md)。
 
 ---
 
