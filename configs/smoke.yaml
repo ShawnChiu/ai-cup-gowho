@@ -1,0 +1,25 @@
+inherits: baseline_cnn.yaml
+
+# Small CPU path for checking the complete packed-store training command.
+model:
+  embedding_dim: 32
+  cnn_channels: 8
+  cnn_blocks: 1
+  transformer_layers: 1
+  transformer_heads: 4
+  transformer_ffn: 64
+
+features:
+  k_plies: 4
+  opening_moves: 8
+  opening_fraction: 0.5
+
+train:
+  device: cpu
+  batch_size: 2
+  num_workers: 0
+  epochs: 1
+  max_steps: 1
+  amp: false
+  channels_last: false
+  checkpoint: data/processed/checkpoints/smoke.pt

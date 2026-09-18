@@ -44,6 +44,9 @@ Windows 沒有 make，直接用右欄指令，行為完全相同：
 | 切分 | `make splits` | `python -m gowho.cli make-splits --config configs/local_eval.yaml` |
 | 評分集 | `make eval-split` | `python -m gowho.cli make-eval --config configs/local_eval.yaml` |
 | baseline | `make ngram` | `python -m gowho.cli ngram --config configs/ngram.yaml` |
+| CNN + Transformer 訓練 | `make train` | `python -m gowho.cli train --config configs/baseline_cnn.yaml` |
+| CNN CPU smoke | `make smoke` | `python -m gowho.cli train --config configs/smoke.yaml` |
+| CNN 候選評分 | — | `python -m gowho.cli cnn-eval --config configs/baseline_cnn.yaml` |
 | 測試 | `make test` | `pytest` |
 
 以下逐步說明每一步的產出與該看到的輸出。

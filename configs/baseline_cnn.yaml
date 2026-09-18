@@ -1,0 +1,35 @@
+inherits: local_eval.yaml
+
+# W3: 8-block pre-activation board CNN, 4-layer Transformer, ArcFace identity
+# head, and an auxiliary ten-way rank head.
+model:
+  embedding_dim: 256
+  cnn_channels: 128
+  cnn_blocks: 8
+  transformer_layers: 4
+  transformer_heads: 8
+  transformer_ffn: 1024
+  dropout: 0.1
+  arcface_scale: 32.0
+  arcface_margin: 0.2
+
+train:
+  device: auto
+  batch_size: 24
+  num_workers: 0
+  epochs: 1
+  max_steps: null
+  learning_rate: 0.0003
+  weight_decay: 0.0001
+  rank_loss_weight: 0.1
+  amp: true
+  channels_last: true
+  log_every: 20
+  log_file: data/processed/checkpoints/baseline_cnn.log
+  checkpoint_every_steps: 1000
+  checkpoint_dir: data/processed/checkpoints/baseline_cnn
+  checkpoint: data/processed/checkpoints/baseline_cnn.pt
+
+eval:
+  device: auto
+  embedding_batch_size: 32

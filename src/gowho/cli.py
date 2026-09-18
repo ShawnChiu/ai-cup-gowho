@@ -15,6 +15,7 @@ import argparse
 import sys
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 
 from .data import GameStore, build_store
@@ -125,11 +126,62 @@ def cmd_ngram(cfg) -> None:
 
 
 def cmd_train(cfg) -> None:
-    raise SystemExit(
-        "training is not implemented yet -- that is the W2-W3 milestone.\n"
-        "See docs/ROADMAP.md. The data pipeline, local eval protocol and the\n"
-        "n-gram floor baseline (W1) are done and runnable today."
+    from .models.training import train_model
+
+    train_model(cfg)
+
+
+def cmd_cnn_eval(cfg) -> None:
+    """Evaluate a trained CNN/Transformer by prototype similarity."""
+    import torch
+
+    from .models.inference import encode_sgfs, load_checkpoint
+
+    log = setup_logging()
+    split = cfg.dotted("eval.run_on", "val")
+    paths = LocalEvalSet.at(cfg.get_path("eval.out_dir"), split)
+    if not paths.candidates_csv.exists():
+        raise SystemExit(f"{paths.candidates_csv} missing; run `make eval-split` first")
+
+    device_name = cfg.dotted("eval.device", "auto")
+    device = torch.device(
+        "cuda" if device_name == "auto" and torch.cuda.is_available() else device_name
     )
+    if device_name == "auto" and not torch.cuda.is_available():
+        device = torch.device("cpu")
+    model = load_checkpoint(cfg.get_path("train.checkpoint"), device)
+    encode_kwargs = {
+        "k_plies": cfg.dotted("features.k_plies", 32),
+        "opening_moves": cfg.dotted("features.opening_moves", 60),
+        "opening_fraction": cfg.dotted("features.opening_fraction", 0.5),
+        "device": device,
+        "batch_size": cfg.dotted("eval.embedding_batch_size", 32),
+    }
+
+    candidates = pd.read_csv(paths.candidates_csv)
+    candidate_ids = candidates["player_id"].drop_duplicates().to_numpy()
+    prototypes = []
+    for player_id in candidate_ids:
+        sgfs = candidates.loc[candidates["player_id"] == player_id, "sgf_content"].tolist()
+        prototypes.append(encode_sgfs(model, sgfs, **encode_kwargs).mean(axis=0))
+    prototypes = np.asarray(prototypes)
+    prototypes /= np.linalg.norm(prototypes, axis=1, keepdims=True).clip(min=1e-12)
+
+    meta, question_sgfs = load_questions(paths.questions_csv)
+    query_embeddings = np.asarray(
+        [encode_sgfs(model, sgfs, **encode_kwargs).mean(axis=0) for sgfs in question_sgfs]
+    )
+    query_embeddings /= np.linalg.norm(query_embeddings, axis=1, keepdims=True).clip(min=1e-12)
+    scores = query_embeddings @ prototypes.T
+    answers = pd.read_csv(paths.answers_csv)
+    truth = answers.set_index("question_id").loc[meta["question_id"], "player_id"].to_numpy()
+    result = top_k_accuracy(
+        scores,
+        candidate_ids,
+        truth,
+        query_sizes=meta["num_games"].to_numpy(),
+    )
+    log.info("CNN/Transformer prototype evaluation [%s split]\n%s", split, result)
 
 
 COMMANDS = {
@@ -137,6 +189,7 @@ COMMANDS = {
     "make-splits": cmd_make_splits,
     "make-eval": cmd_make_eval,
     "ngram": cmd_ngram,
+    "cnn-eval": cmd_cnn_eval,
     "train": cmd_train,
 }
 
@@ -156,8 +209,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--log-level", default="INFO")
     args = parser.parse_args(argv)
 
-    setup_logging(args.log_level)
     cfg = load_config(args.config, args.overrides)
+    log_file = cfg.dotted("train.log_file", None) if args.command == "train" else None
+    setup_logging(args.log_level, cfg.get_path("train.log_file") if log_file else None)
     seed_everything(cfg.dotted("seed", 0))
 
     COMMANDS[args.command](cfg)
