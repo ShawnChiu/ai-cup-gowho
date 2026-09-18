@@ -1,0 +1,57 @@
+import numpy as np
+
+from gowho import matching as M
+
+
+def toy_embeddings(n_candidates=6, per_candidate=5, dim=8, seed=0):
+    """Well-separated candidate clusters with a little noise."""
+    rng = np.random.default_rng(seed)
+    centres = M.l2_normalize(rng.normal(size=(n_candidates, dim)))
+    owner = np.repeat(np.arange(n_candidates), per_candidate)
+    gallery = M.l2_normalize(centres[owner] + 0.05 * rng.normal(size=(len(owner), dim)))
+    return centres, gallery, owner
+
+
+def test_prototypes_recover_the_cluster_centres():
+    centres, gallery, owner = toy_embeddings()
+    protos = M.prototypes(gallery, owner, len(centres))
+    assert protos.shape == centres.shape
+    assert ((protos * centres).sum(axis=1) > 0.99).all()
+
+
+def test_both_scorers_pick_the_right_candidate():
+    centres, gallery, owner = toy_embeddings()
+    protos = M.prototypes(gallery, owner, len(centres))
+    rng = np.random.default_rng(1)
+
+    for target in range(len(centres)):
+        query = M.l2_normalize(centres[target] + 0.05 * rng.normal(size=(4, len(centres[0]))))
+        assert np.argmax(M.score_prototype(query, protos)) == target
+        assert np.argmax(M.score_pairwise(query, gallery, owner, len(centres), top_k=3)) == target
+
+
+def test_csls_penalises_a_hub_candidate():
+    # candidate 0 is close to every query; candidate 1 is the true match for query 0
+    scores = np.array([[0.9, 0.85, 0.1], [0.9, 0.2, 0.15], [0.9, 0.2, 0.15]])
+    assert np.argmax(scores[0]) == 0
+    assert np.argmax(M.csls(scores, k=2)[0]) == 1
+
+
+def test_rank_prior_reorders_but_never_removes():
+    scores = np.array([[0.50, 0.52]])
+    logp = np.log(np.array([[0.9, 0.1]]))
+    candidate_rank = np.array([0, 1])
+
+    adjusted = M.apply_rank_prior(scores, logp, candidate_rank, weight=1.0)
+    assert np.argmax(adjusted[0]) == 0  # the rank-compatible candidate wins
+    assert np.isfinite(adjusted).all()  # the other one is demoted, not eliminated
+    np.testing.assert_allclose(M.apply_rank_prior(scores, logp, candidate_rank, weight=0.0), scores)
+
+
+def test_sinkhorn_balances_a_contested_column():
+    # both queries prefer candidate 0; a one-to-one matching must split them
+    scores = np.array([[0.9, 0.8, 0.1], [0.95, 0.4, 0.2]])
+    assert np.argmax(scores[0]) == np.argmax(scores[1]) == 0
+
+    balanced = M.sinkhorn(scores, temperature=0.05)
+    assert len({int(np.argmax(row)) for row in balanced}) == 2

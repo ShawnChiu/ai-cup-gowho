@@ -1,0 +1,128 @@
+"""Turning embeddings into a 400-way ranking.
+
+This stage matters as much as the encoder. The same embeddings can gain several
+points of Top-5 purely from how query and gallery games are pooled and how the
+resulting score matrix is normalised, and none of it needs retraining.
+
+Four ideas live here, cheapest first:
+
+* **pooling** -- averaging a candidate's gallery games into one prototype is the
+  obvious move, but scoring every query game against every gallery game and
+  pooling the top matches usually beats it;
+* **CSLS** -- in a 400-way retrieval there are always hub candidates that sit
+  close to everything; subtracting each side's local mean removes them;
+* **rank prior** -- a rank head reduces 400 candidates to an effective ~40.
+  Applied as a soft log-probability bonus, never a hard filter, so a wrong rank
+  prediction costs a little accuracy instead of removing the answer entirely;
+* **balanced assignment** -- the Public set has 400 questions and 400 candidates.
+  *If* the organisers made that a bijection, Sinkhorn balancing beats independent
+  argmax. This is an untested guess about the data; verify it against the
+  leaderboard before trusting it.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+
+def l2_normalize(x: np.ndarray, axis: int = -1, eps: float = 1e-12) -> np.ndarray:
+    return x / np.maximum(np.linalg.norm(x, axis=axis, keepdims=True), eps)
+
+
+def prototypes(embeddings: np.ndarray, owner: np.ndarray, n_candidates: int) -> np.ndarray:
+    """Mean of each candidate's gallery embeddings, re-normalised.
+
+    Args:
+        embeddings: ``(n_gallery, d)``, already L2-normalised.
+        owner: ``(n_gallery,)`` candidate index per gallery game.
+        n_candidates: number of candidates.
+    """
+    dim = embeddings.shape[1]
+    sums = np.zeros((n_candidates, dim), dtype=np.float64)
+    np.add.at(sums, owner, embeddings)
+    counts = np.bincount(owner, minlength=n_candidates).reshape(-1, 1)
+    if np.any(counts == 0):
+        raise ValueError("a candidate has no gallery games")
+    return l2_normalize(sums / counts).astype(np.float32)
+
+
+def score_prototype(query: np.ndarray, protos: np.ndarray) -> np.ndarray:
+    """Pool the query games first, then compare once. ``query`` is ``(n_q, d)``."""
+    return l2_normalize(query.mean(axis=0, keepdims=True)) @ protos.T
+
+
+def score_pairwise(
+    query: np.ndarray,
+    gallery: np.ndarray,
+    owner: np.ndarray,
+    n_candidates: int,
+    *,
+    top_k: int = 10,
+) -> np.ndarray:
+    """Score every query game against every gallery game, then pool.
+
+    For each candidate, takes the mean of the ``top_k`` highest query-gallery
+    similarities. Keeps the signal from a few strongly matching games instead of
+    letting a candidate's off-style games dilute their prototype.
+
+    Returns ``(n_candidates,)``.
+    """
+    sims = query @ gallery.T  # (n_q, n_gallery)
+    out = np.empty(n_candidates, dtype=np.float32)
+    for cand in range(n_candidates):
+        block = sims[:, owner == cand].ravel()
+        k = min(top_k, block.size)
+        out[cand] = np.partition(block, -k)[-k:].mean()
+    return out
+
+
+def csls(scores: np.ndarray, k: int = 10) -> np.ndarray:
+    """Cross-domain similarity local scaling, to suppress hub candidates.
+
+    ``csls(q, c) = 2 s(q, c) - r(q) - r(c)`` where each ``r`` is the mean of that
+    row's / column's ``k`` highest similarities.
+    """
+    if scores.shape[0] <= 1 or scores.shape[1] <= 1:
+        return scores
+    kq = min(k, scores.shape[1])
+    kc = min(k, scores.shape[0])
+    r_query = np.partition(scores, -kq, axis=1)[:, -kq:].mean(axis=1, keepdims=True)
+    r_cand = np.partition(scores, -kc, axis=0)[-kc:, :].mean(axis=0, keepdims=True)
+    return 2 * scores - r_query - r_cand
+
+
+def apply_rank_prior(
+    scores: np.ndarray,
+    query_rank_logprob: np.ndarray,
+    candidate_rank: np.ndarray,
+    weight: float = 1.0,
+) -> np.ndarray:
+    """Add a soft rank-compatibility bonus.
+
+    Args:
+        scores: ``(n_questions, n_candidates)``.
+        query_rank_logprob: ``(n_questions, n_ranks)`` log-probabilities.
+        candidate_rank: ``(n_candidates,)`` predicted rank index per candidate.
+        weight: 0 disables the prior; large values approach a hard filter, which
+            is exactly what we do not want.
+    """
+    return scores + weight * query_rank_logprob[:, candidate_rank]
+
+
+def sinkhorn(scores: np.ndarray, temperature: float = 0.05, iters: int = 50) -> np.ndarray:
+    """Balance a score matrix towards a one-to-one question/candidate matching.
+
+    Only sensible when each candidate is the answer to at most one question.
+    Returns log-domain scores that can still be ranked for Top-5.
+    """
+    log_p = scores / temperature
+    for _ in range(iters):
+        log_p -= _logsumexp(log_p, axis=1, keepdims=True)
+        log_p -= _logsumexp(log_p, axis=0, keepdims=True)
+    return log_p
+
+
+def _logsumexp(x: np.ndarray, axis: int, keepdims: bool = False) -> np.ndarray:
+    peak = np.max(x, axis=axis, keepdims=True)
+    out = peak + np.log(np.exp(x - peak).sum(axis=axis, keepdims=True))
+    return out if keepdims else np.squeeze(out, axis=axis)
