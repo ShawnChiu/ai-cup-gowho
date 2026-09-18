@@ -1,0 +1,41 @@
+# --- competition data (never commit; 1.3 GB raw / 440 MB packed) ---
+# The directory re-include is required: git will not reconsider files under an
+# excluded directory, so data/**/ has to be un-excluded before .gitkeep can be.
+data/**
+!data/**/
+!data/**/.gitkeep
+
+# --- experiment outputs ---
+runs/
+*.ckpt
+*.pt
+*.pth
+wandb/
+
+# --- python ---
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# --- numba JIT cache ---
+__pycache__/*.nbi
+__pycache__/*.nbc
+
+# --- notebooks ---
+.ipynb_checkpoints/
+
+# --- env / editor / os ---
+.env
+.venv/
+venv/
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
