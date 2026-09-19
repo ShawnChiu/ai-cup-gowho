@@ -46,7 +46,11 @@ class GameEncoder(nn.Module):
             norm_first=True,
             activation="gelu",
         )
-        self.transformer = nn.TransformerEncoder(layer, num_layers=transformer_layers)
+        # norm_first rules out the nested-tensor fast path anyway, and saying so
+        # keeps torch from warning about it on every run.
+        self.transformer = nn.TransformerEncoder(
+            layer, num_layers=transformer_layers, enable_nested_tensor=False
+        )
         self.output_norm = nn.LayerNorm(embedding_dim)
 
     def forward(self, frames: torch.Tensor) -> torch.Tensor:
