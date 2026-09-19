@@ -1,6 +1,7 @@
 """End-to-end check of the train -> checkpoint -> encode path on a tiny store."""
 
 import logging
+import pickle
 
 import numpy as np
 import pandas as pd
@@ -8,7 +9,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from gowho.data import RANKS  # noqa: E402
+from gowho.data import RANKS, GameStore  # noqa: E402
 from gowho.models.inference import encode_sgfs, load_checkpoint  # noqa: E402
 from gowho.models.spec import FeatureSpec  # noqa: E402
 from gowho.models.training import lr_factor, split_holdout, train_model  # noqa: E402
@@ -89,6 +90,19 @@ def cfg(tmp_path, store_dir):
             },
         }
     )
+
+
+def test_store_pickles_without_its_bytes(store_dir):
+    """A DataLoader worker must not be handed the memmap through the spawn pipe.
+
+    The real store is 444 MB of moves plus a 73 MB meta frame; pickling those
+    per worker blows up the Windows pipe with EINVAL.
+    """
+    store = GameStore.open(store_dir)
+    blob = pickle.dumps(store)
+
+    assert len(blob) < 4096
+    np.testing.assert_array_equal(pickle.loads(blob).moves(0), store.moves(0))
 
 
 def test_train_writes_a_loadable_checkpoint(cfg):
