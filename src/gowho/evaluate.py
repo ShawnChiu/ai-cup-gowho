@@ -4,6 +4,11 @@ The task asks for the top 5 candidates out of 400, so Top-5 accuracy is the
 headline number and random guessing sits at 5/400 = 1.25%. Top-1 is tracked
 alongside because it moves first when an encoder starts working.
 
+Every result carries the candidate pool it was measured against, because the
+random baseline is ``k / n_candidates``: a score computed on a restricted pool
+(see :func:`accuracy_by_group`) is not comparable to the 400-candidate headline
+unless both baselines are on screen.
+
 Results are always broken down by query size: a correct pipeline must do better
 with 20 query games than with 5, and a flat or inverted curve means the
 aggregation stage is broken regardless of what the headline says.
@@ -22,20 +27,28 @@ RANDOM_TOP5 = 5 / 400
 @dataclass
 class EvalResult:
     top1: float
-    top5: float
+    top5: float  # accuracy at the cutoff ``k``, which is 5 under the protocol
     n_questions: int
+    n_candidates: int
+    k: int = 5
     by_query_size: dict[int, dict[str, float]] = field(default_factory=dict)
+
+    @property
+    def random_topk(self) -> float:
+        """Chance accuracy for this pool, not for the 400-candidate protocol."""
+        return self.k / self.n_candidates
 
     def __str__(self) -> str:
         lines = [
-            f"Top-1 {self.top1:6.2%}   Top-5 {self.top5:6.2%}   "
-            f"(n={self.n_questions}, random Top-5 = {RANDOM_TOP5:.2%})"
+            f"Top-1 {self.top1:6.2%}   Top-{self.k} {self.top5:6.2%}   "
+            f"(n={self.n_questions}, {self.n_candidates} candidates, "
+            f"random Top-{self.k} = {self.random_topk:.2%})"
         ]
         for size in sorted(self.by_query_size):
             row = self.by_query_size[size]
             lines.append(
                 f"  {size:>2} query games: Top-1 {row['top1']:6.2%}  "
-                f"Top-5 {row['top5']:6.2%}  (n={int(row['n'])})"
+                f"Top-{self.k} {row['top5']:6.2%}  (n={int(row['n'])})"
             )
         return "\n".join(lines)
 
@@ -74,6 +87,8 @@ def top_k_accuracy(
         top1=float(hit1.mean()),
         top5=float(hit5.mean()),
         n_questions=len(truth),
+        n_candidates=scores.shape[1],
+        k=k,
     )
 
     if query_sizes is not None:
@@ -111,7 +126,13 @@ def accuracy_by_group(
     query_sizes: np.ndarray | None = None,
     k: int = 5,
 ) -> dict[object, EvalResult]:
-    """Evaluate each group using only candidates and questions in that group."""
+    """Evaluate each group using only candidates and questions in that group.
+
+    Each result is scored against its own pool, so its random baseline is
+    ``k / n_candidates`` rather than the protocol's 1.25%; a group smaller than
+    ``k`` is scored at ``k = n_candidates``, which makes Top-k trivially 100%
+    and is labelled as such.
+    """
     candidate_groups = np.asarray(candidate_groups)
     truth_groups = np.asarray(truth_groups)
     if len(candidate_groups) != len(candidate_ids):
