@@ -104,10 +104,15 @@ VRAM:      約 5–6 GB（8 GB 顯卡放得下）
 **評判標準**：CNN 只有在 **5 盤查詢**的 Top-5 上勝過 n-gram 才算有價值。
 整體 Top-5 持平沒有意義 —— 那只是兩個模型都在 15/20 盤查詢上滿分。
 
-**目前訓練迴圈的缺口**（第一版刻意從簡，正式長跑前要補）：
-- 沒有 LR warmup 與 schedule。ArcFace scale=32 在沒有 warmup 時初期容易發散
-- 沒有梯度裁剪
-- 訓練中沒有驗證迴圈，只能靠事後的 `cnn-eval`，中途看不出過擬合
+**訓練迴圈的長跑配備**（第一版從簡，過夜跑之前補上）：
+- LR 先線性 warmup 500 步（ArcFace scale=32 在全速 LR 下初期容易發散），
+  之後 cosine 衰減到 `min_lr_factor` 倍，步數上限由 `epochs x len(loader)` 與 `max_steps` 取小
+- 梯度裁剪 `grad_clip: 1.0`；開 AMP 時先 `unscale_` 再裁
+- 每 500 步在 1024 盤**訓練玩家的保留棋譜**上算 loss 與 top-1。
+  這量的是有沒有背棋譜，不是能不能泛化到沒看過的玩家 —— 後者只有 `cnn-eval` 能回答
+
+參考數字：ArcFace 隨機初始化的 loss ≈ ln(6404) + 32·|cos(π/2+0.2)| + 0.1·ln(10) ≈ **15.4**。
+loss 停在 16 附近代表還沒開始學，衝到 20 以上代表發散。
 
 ### W4 — Ensemble
 n-gram 與 CNN embedding 正交性高，score-level 加權融合。

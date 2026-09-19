@@ -195,8 +195,9 @@ bash scripts/sync_to_trainer.sh user@gpu-box [遠端 repo 路徑]
 訓練機自己只要做步驟 1–2（torch 裝 cu 版）。程式碼走 git，不走這個腳本。
 Windows 端若透過 SSH 跑長時訓練又沒有 tmux，用 `scripts/train_bg.ps1` 背景啟動並 tail log。
 
-> `make smoke` 與 `make train` 目前會失敗：`configs/smoke.yaml`、`configs/baseline_cnn.yaml`
-> 還不存在，`cli train` 本身也還是 stub。那是 W2–W3 的里程碑，見 [docs/ROADMAP.md](docs/ROADMAP.md)。
+> 3070 Ti（8 GB）實測：batch 24、k_plies 32 時約 6 step/s = 4,600 盤面/秒，
+> 一個 epoch（23,892 步）約 66 分鐘，VRAM 佔 4.5 GB。長跑前先用
+> `--set train.max_steps=200` 量一次自己機器的速度。
 
 ---
 
