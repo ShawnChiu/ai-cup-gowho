@@ -1,5 +1,7 @@
 """End-to-end check of the train -> checkpoint -> encode path on a tiny store."""
 
+import logging
+
 import numpy as np
 import pandas as pd
 import pytest
@@ -9,7 +11,7 @@ torch = pytest.importorskip("torch")
 from gowho.data import RANKS  # noqa: E402
 from gowho.models.inference import encode_sgfs, load_checkpoint  # noqa: E402
 from gowho.models.spec import FeatureSpec  # noqa: E402
-from gowho.models.training import train_model  # noqa: E402
+from gowho.models.training import lr_factor, split_holdout, train_model  # noqa: E402
 from gowho.sgf import moves_to_sgf  # noqa: E402
 from gowho.utils.config import Config  # noqa: E402
 
@@ -78,6 +80,9 @@ def cfg(tmp_path, store_dir):
                 "amp": False,
                 "channels_last": False,
                 "log_every": 1,
+                "warmup_steps": 1,
+                "val_every_steps": 1,
+                "val_games": 1,
                 "checkpoint_every_steps": 0,
                 "checkpoint_dir": str(tmp_path / "ckpt"),
                 "checkpoint": str(tmp_path / "ckpt" / "model.pt"),
@@ -109,3 +114,54 @@ def test_encoding_does_not_depend_on_batching(cfg):
     np.testing.assert_allclose(np.linalg.norm(together, axis=1), 1.0, atol=1e-5)
     # Loose: CPU conv kernels block differently at different batch sizes.
     np.testing.assert_allclose(together, alone, atol=1e-4)
+
+
+def test_holdout_is_disjoint_and_capped():
+    rows = np.arange(100, 200)
+
+    train_rows, val_rows = split_holdout(rows, 10, seed=0)
+    assert len(train_rows) == 90 and len(val_rows) == 10
+    assert not set(train_rows) & set(val_rows)
+    assert set(train_rows) | set(val_rows) == set(rows)
+    # Same seed, same slice: successive validations have to be comparable.
+    assert list(val_rows) == list(split_holdout(rows, 10, seed=0)[1])
+
+    # Never more than a fifth, however greedy the config is.
+    assert len(split_holdout(rows, 10_000, seed=0)[1]) == 20
+    assert len(split_holdout(rows, 0, seed=0)[1]) == 0
+
+
+def test_lr_factor_warms_up_then_decays():
+    kwargs = {"warmup": 10, "total": 110, "schedule": "cosine", "min_factor": 0.05}
+
+    assert lr_factor(0, **kwargs) == pytest.approx(0.1)
+    assert lr_factor(9, **kwargs) == pytest.approx(1.0)
+    assert lr_factor(10, **kwargs) == pytest.approx(1.0)
+    assert lr_factor(60, **kwargs) == pytest.approx(0.525)
+    assert lr_factor(110, **kwargs) == pytest.approx(0.05)
+    # Past the planned end (an epoch that ran long) it stays at the floor
+    # instead of turning back up.
+    assert lr_factor(500, **kwargs) == pytest.approx(0.05)
+
+    flat = {**kwargs, "schedule": "none"}
+    assert lr_factor(60, **flat) == pytest.approx(1.0)
+
+
+def test_training_reports_held_out_numbers(cfg):
+    """The validation path has to actually run, not be silently skipped."""
+    messages: list[str] = []
+
+    class _Collect(logging.Handler):
+        def emit(self, record):
+            messages.append(record.getMessage())
+
+    log = logging.getLogger("gowho")
+    log.addHandler(_Collect())
+    log.setLevel(logging.INFO)
+    try:
+        train_model(cfg)
+    finally:
+        log.handlers.clear()
+
+    assert any("holdout=1 " in message for message in messages)
+    assert any(message.startswith("validation step=") for message in messages)
