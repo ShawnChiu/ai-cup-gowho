@@ -166,7 +166,7 @@ make ngram
 ```
 fitting on 400 candidates
 opening n-gram baseline [val split]
-Top-1 92.25%   Top-5 97.50%   (n=400, random Top-5 = 1.25%)
+Top-1 92.25%   Top-5 97.50%   (n=400, 400 candidates, random Top-5 = 1.25%)
    5 query games: Top-1 85.00%  Top-5 94.00%  (n=100)
   10 query games: Top-1 91.00%  Top-5 96.00%  (n=100)
   15 query games: Top-1 95.00%  Top-5 100.00%  (n=100)
@@ -181,12 +181,27 @@ python -m gowho.cli ngram --config configs/ngram.yaml --set ngram.n_opening=10
 
 要測「同棋力的不同玩家」而不是把十個棋力混在一起，執行：
 
-```powershell
+```bash
 python -m gowho.cli rank-eval --config configs/ngram.yaml
 ```
 
-這會先印出全部棋力的 Top-1/Top-5，再依序印出 D、C、B、A、1D 到 6D
-的結果；每個等級只用該等級的候選玩家互相比較。
+會先印出全部棋力的結果（與 `ngram` 相同），再依序印出 D、C、B、A、1D 到 6D：
+
+```
+opening n-gram baseline [val split, all ranks]
+Top-1 92.25%   Top-5 97.50%   (n=400, 400 candidates, random Top-5 = 1.25%)
+...
+same-rank players [D]
+Top-1 95.83%   Top-5 97.92%   (n=48, 46 candidates, random Top-5 = 10.87%)
+   5 query games: Top-1 84.62%  Top-5 92.31%  (n=13)
+  ...
+same-rank players [A]
+Top-1 100.00%   Top-5 100.00%   (n=19, 22 candidates, random Top-5 = 22.73%)
+```
+
+每個等級只用該等級的候選玩家互相比較，所以候選池從 400 縮到 19–59 人。
+括號裡的候選數和隨機基準就是拿來抵銷這件事的：A 的 Top-5 100% 要跟它自己的
+22.73% 比，不能跟全體的 1.25% 比，否則會誤以為同棋力反而更好認。
 
 test split 留到最後才碰（`--set eval.run_on=test`）。
 
