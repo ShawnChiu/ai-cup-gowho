@@ -133,9 +133,8 @@ def cmd_train(cfg) -> None:
 
 def cmd_cnn_eval(cfg) -> None:
     """Evaluate a trained CNN/Transformer by prototype similarity."""
-    import torch
-
     from .models.inference import encode_sgfs, load_checkpoint
+    from .utils.device import resolve_device
 
     log = setup_logging()
     split = cfg.dotted("eval.run_on", "val")
@@ -143,12 +142,7 @@ def cmd_cnn_eval(cfg) -> None:
     if not paths.candidates_csv.exists():
         raise SystemExit(f"{paths.candidates_csv} missing; run `make eval-split` first")
 
-    device_name = cfg.dotted("eval.device", "auto")
-    device = torch.device(
-        "cuda" if device_name == "auto" and torch.cuda.is_available() else device_name
-    )
-    if device_name == "auto" and not torch.cuda.is_available():
-        device = torch.device("cpu")
+    device = resolve_device(cfg.dotted("eval.device", "auto"))
     model = load_checkpoint(cfg.get_path("train.checkpoint"), device)
     encode_kwargs = {
         "k_plies": cfg.dotted("features.k_plies", 32),

@@ -12,6 +12,7 @@ from torch.utils.data import DataLoader
 
 from ..data import GameStore
 from ..splits import load_splits
+from ..utils.device import resolve_device
 from ..utils.logging import get_logger
 from .dataset import GameDataset
 from .model import GoWhoModel
@@ -85,11 +86,7 @@ def train_model(cfg) -> Path:
         drop_last=False,
     )
 
-    requested_device = cfg.dotted("train.device", "auto")
-    if requested_device == "auto":
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    else:
-        device = torch.device(requested_device)
+    device = resolve_device(cfg.dotted("train.device", "auto"))
     model = build_model(cfg, len(train_player_indices)).to(device)
     if device.type == "cuda" and cfg.dotted("train.channels_last", True):
         model = model.to(memory_format=torch.channels_last)
