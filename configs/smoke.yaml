@@ -20,6 +20,11 @@ train:
   num_workers: 0
   epochs: 1
   max_steps: 1
+  warmup_steps: 1
+  # Two games is enough to walk the validation path; the point is that a smoke
+  # run exercises it, not that the number means anything.
+  val_every_steps: 1
+  val_games: 2
   amp: false
   channels_last: false
   # Own paths, or a smoke run appends to the real training log and drops

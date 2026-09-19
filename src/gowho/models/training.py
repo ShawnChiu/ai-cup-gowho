@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from contextlib import nullcontext
 from pathlib import Path
 
@@ -60,6 +61,76 @@ def _save_checkpoint(
     )
 
 
+def split_holdout(rows: np.ndarray, n_val: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
+    """Carve a fixed slice of games out of the train rows for validation.
+
+    The held-out games belong to *training* players on purpose: the ArcFace head
+    only has classes for those, and what this measures is whether the model is
+    memorising games instead of habits. Generalising to unseen players is a
+    different question, and `cnn-eval` on the val split is what answers it.
+
+    Never takes more than a fifth of the data, however large ``n_val`` is.
+    """
+    n_val = min(int(n_val), len(rows) // 5)
+    if n_val <= 0:
+        return rows, np.empty(0, dtype=rows.dtype)
+    picked = np.random.default_rng(seed).choice(len(rows), size=n_val, replace=False)
+    holdout = np.zeros(len(rows), dtype=bool)
+    holdout[picked] = True
+    return rows[~holdout], rows[holdout]
+
+
+def lr_factor(
+    step: int, *, warmup: int, total: int, schedule: str = "cosine", min_factor: float = 0.05
+) -> float:
+    """Learning-rate multiplier for a 0-based optimizer step.
+
+    Linear warmup, then a cosine decay to ``min_factor`` of the base rate over
+    the remaining steps. ArcFace at scale=32 diverges in the first few hundred
+    steps without the warmup.
+    """
+    if warmup and step < warmup:
+        return (step + 1) / warmup
+    if schedule != "cosine" or total <= warmup:
+        return 1.0
+    progress = min(1.0, (step - warmup) / max(1, total - warmup))
+    return min_factor + (1.0 - min_factor) * 0.5 * (1.0 + math.cos(math.pi * progress))
+
+
+@torch.no_grad()
+def validate(model, loader, device, *, rank_weight: float, amp: bool) -> tuple[float, float]:
+    """Mean loss and top-1 accuracy over the held-out games."""
+    identity_loss = nn.CrossEntropyLoss(reduction="sum")
+    rank_loss = nn.CrossEntropyLoss(reduction="sum")
+    was_training = model.training
+    model.eval()
+    total_loss = 0.0
+    correct = 0
+    seen = 0
+    for frames, player_target, rank_target in loader:
+        frames = frames.to(device, non_blocking=True)
+        player_target = player_target.to(device, non_blocking=True)
+        rank_target = rank_target.to(device, non_blocking=True)
+        context = torch.autocast(device_type="cuda", dtype=torch.bfloat16) if amp else nullcontext()
+        with context:
+            embedding = model.encode(frames)
+            # Margin logits keep the number comparable with the training loss;
+            # accuracy comes from the plain cosines, which is what inference sees.
+            margin_logits = model.identity_head(embedding, player_target)
+            plain_logits = model.identity_head(embedding, None)
+            rank_logits = model.rank_head(embedding)
+            loss = identity_loss(margin_logits.float(), player_target) + rank_weight * rank_loss(
+                rank_logits.float(), rank_target
+            )
+        total_loss += float(loss)
+        correct += int((plain_logits.argmax(dim=1) == player_target).sum())
+        seen += len(player_target)
+    model.train(was_training)
+    if not seen:
+        return float("nan"), float("nan")
+    return total_loss / seen, correct / seen
+
+
 def train_model(cfg) -> Path:
     log = get_logger()
     store = GameStore.open(cfg.get_path("data.store_dir"))
@@ -71,12 +142,17 @@ def train_model(cfg) -> Path:
     if not len(rows):
         raise ValueError("train split contains no games")
 
+    seed = cfg.dotted("seed", 0)
     spec = FeatureSpec.from_config(cfg)
-    dataset = GameDataset(store, rows, player_classes, spec=spec, seed=cfg.dotted("seed", 0))
     device = resolve_device(cfg.dotted("train.device", "auto"))
+    batch_size = cfg.dotted("train.batch_size", 24)
+    val_every = cfg.dotted("train.val_every_steps", 0)
+    rows, val_rows = split_holdout(rows, cfg.dotted("train.val_games", 0) if val_every else 0, seed)
+
+    dataset = GameDataset(store, rows, player_classes, spec=spec, seed=seed)
     loader = DataLoader(
         dataset,
-        batch_size=cfg.dotted("train.batch_size", 24),
+        batch_size=batch_size,
         shuffle=True,
         num_workers=cfg.dotted("train.num_workers", 0),
         pin_memory=device.type == "cuda",
@@ -86,16 +162,40 @@ def train_model(cfg) -> Path:
         persistent_workers=False,
     )
 
+    val_loader = None
+    if len(val_rows):
+        # set_epoch is never called on this one, so its ply draws stay fixed and
+        # successive validations are comparable. Workers would be respawned on
+        # every call -- 15 s each on Windows -- for work the main process does
+        # in well under a second.
+        val_dataset = GameDataset(store, val_rows, player_classes, spec=spec, seed=seed)
+        val_loader = DataLoader(
+            val_dataset,
+            batch_size=batch_size,
+            shuffle=False,
+            num_workers=0,
+            pin_memory=device.type == "cuda",
+        )
+
     model = build_model(cfg, len(train_player_indices)).to(device)
     model.set_channels_last(device.type == "cuda" and cfg.dotted("train.channels_last", True))
     epochs = cfg.dotted("train.epochs", 1)
+    max_steps = cfg.dotted("train.max_steps", None)
+    total_steps = len(loader) * epochs
+    if max_steps is not None:
+        total_steps = min(total_steps, max_steps)
+    warmup_steps = cfg.dotted("train.warmup_steps", 0)
     log.info(
-        "training started device=%s games=%d players=%d batch_size=%d epochs=%d",
+        "training started device=%s games=%d holdout=%d players=%d batch_size=%d epochs=%d"
+        " steps=%d warmup=%d",
         device,
         len(dataset),
+        len(val_rows),
         len(train_player_indices),
-        cfg.dotted("train.batch_size", 24),
+        batch_size,
         epochs,
+        total_steps,
+        warmup_steps,
     )
 
     optimizer = torch.optim.AdamW(
@@ -103,10 +203,20 @@ def train_model(cfg) -> Path:
         lr=cfg.dotted("train.learning_rate", 3e-4),
         weight_decay=cfg.dotted("train.weight_decay", 1e-4),
     )
+    scheduler = torch.optim.lr_scheduler.LambdaLR(
+        optimizer,
+        lambda completed: lr_factor(
+            completed,
+            warmup=warmup_steps,
+            total=total_steps,
+            schedule=cfg.dotted("train.lr_schedule", "cosine"),
+            min_factor=cfg.dotted("train.min_lr_factor", 0.05),
+        ),
+    )
     identity_loss = nn.CrossEntropyLoss()
     rank_loss = nn.CrossEntropyLoss()
     rank_weight = cfg.dotted("train.rank_loss_weight", 0.1)
-    max_steps = cfg.dotted("train.max_steps", None)
+    grad_clip = cfg.dotted("train.grad_clip", 0.0)
     log_every = cfg.dotted("train.log_every", 20)
     checkpoint_every = cfg.dotted("train.checkpoint_every_steps", 0)
     checkpoint_dir = cfg.get_path("train.checkpoint_dir")
@@ -133,14 +243,33 @@ def train_model(cfg) -> Path:
                 )
             if scaler is None:
                 loss.backward()
+                if grad_clip:
+                    nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
                 optimizer.step()
             else:
                 scaler.scale(loss).backward()
+                if grad_clip:
+                    # Gradients are still scaled at this point, so the norm
+                    # would be meaningless without unscaling first.
+                    scaler.unscale_(optimizer)
+                    nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
                 scaler.step(optimizer)
                 scaler.update()
+            scheduler.step()
             step += 1
             if step == 1 or step % log_every == 0:
-                log.info("epoch=%d step=%d loss=%.5f", epoch + 1, step, loss.item())
+                log.info(
+                    "epoch=%d step=%d loss=%.5f lr=%.2e",
+                    epoch + 1,
+                    step,
+                    loss.item(),
+                    scheduler.get_last_lr()[0],
+                )
+            if val_loader is not None and val_every and step % val_every == 0:
+                val_loss, val_top1 = validate(
+                    model, val_loader, device, rank_weight=rank_weight, amp=scaler_enabled
+                )
+                log.info("validation step=%d loss=%.5f top1=%.4f", step, val_loss, val_top1)
             if checkpoint_every and step % checkpoint_every == 0:
                 checkpoint_path = checkpoint_dir / f"step_{step:08d}.pt"
                 _save_checkpoint(
@@ -155,6 +284,12 @@ def train_model(cfg) -> Path:
                 break
         if max_steps is not None and step >= max_steps:
             break
+
+    if val_loader is not None:
+        val_loss, val_top1 = validate(
+            model, val_loader, device, rank_weight=rank_weight, amp=scaler_enabled
+        )
+        log.info("validation step=%d loss=%.5f top1=%.4f (final)", step, val_loss, val_top1)
 
     output = cfg.get_path("train.checkpoint")
     _save_checkpoint(

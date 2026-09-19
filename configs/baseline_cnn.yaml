@@ -23,10 +23,22 @@ train:
   max_steps: null
   learning_rate: 0.0003
   weight_decay: 0.0001
+  # ArcFace at scale=32 is prone to diverging in the first few hundred steps
+  # at full LR, hence the linear warmup; after it the rate decays on a cosine
+  # down to min_lr_factor x learning_rate over the remaining steps.
+  warmup_steps: 500
+  lr_schedule: cosine
+  min_lr_factor: 0.05
+  grad_clip: 1.0
   rank_loss_weight: 0.1
   amp: true
   channels_last: true
   log_every: 20
+  # Held-out games of *training* players -- it catches memorisation and early
+  # divergence mid-run. Whether the embeddings generalise to unseen players is a
+  # different question, and only cnn-eval answers that.
+  val_every_steps: 500
+  val_games: 1024
   log_file: data/processed/checkpoints/baseline_cnn.log
   checkpoint_every_steps: 1000
   checkpoint_dir: data/processed/checkpoints/baseline_cnn
