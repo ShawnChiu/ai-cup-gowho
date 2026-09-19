@@ -16,6 +16,7 @@ from ..utils.device import resolve_device
 from ..utils.logging import get_logger
 from .dataset import GameDataset
 from .model import GoWhoModel
+from .spec import FeatureSpec
 
 
 def _model_kwargs(cfg) -> dict:
@@ -49,7 +50,10 @@ def _save_checkpoint(
         {
             "model": model.state_dict(),
             "model_kwargs": _model_kwargs(cfg),
-            "player_indices": train_player_indices,
+            "features": FeatureSpec.from_config(cfg).as_dict(),
+            # A tensor, not the numpy array: it keeps the checkpoint loadable
+            # with weights_only=True.
+            "player_indices": torch.as_tensor(train_player_indices),
             "step": step,
         },
         output,
@@ -67,16 +71,8 @@ def train_model(cfg) -> Path:
     if not len(rows):
         raise ValueError("train split contains no games")
 
-    dataset = GameDataset(
-        store,
-        rows,
-        player_classes,
-        k_plies=cfg.dotted("features.k_plies", 32),
-        opening_moves=cfg.dotted("features.opening_moves", 60),
-        opening_fraction=cfg.dotted("features.opening_fraction", 0.5),
-        orientation=cfg.dotted("features.orientation", "none"),
-        seed=cfg.dotted("seed", 0),
-    )
+    spec = FeatureSpec.from_config(cfg)
+    dataset = GameDataset(store, rows, player_classes, spec=spec, seed=cfg.dotted("seed", 0))
     loader = DataLoader(
         dataset,
         batch_size=cfg.dotted("train.batch_size", 24),

@@ -110,7 +110,7 @@ def cmd_ngram(cfg) -> None:
         sublinear_tf=cfg.dotted("ngram.sublinear_tf", True),
     ).fit(by_player)
 
-    meta, question_sgfs = load_questions(paths.questions_csv)
+    meta, question_sgfs, _ = load_questions(paths.questions_csv)
     scores = matcher.score(question_sgfs)
 
     answers = pd.read_csv(paths.answers_csv)
@@ -134,6 +134,7 @@ def cmd_train(cfg) -> None:
 def cmd_cnn_eval(cfg) -> None:
     """Evaluate a trained CNN/Transformer by prototype similarity."""
     from .models.inference import encode_sgfs, load_checkpoint
+    from .models.spec import FeatureSpec
     from .utils.device import resolve_device
 
     log = setup_logging()
@@ -143,11 +144,16 @@ def cmd_cnn_eval(cfg) -> None:
         raise SystemExit(f"{paths.candidates_csv} missing; run `make eval-split` first")
 
     device = resolve_device(cfg.dotted("eval.device", "auto"))
-    model = load_checkpoint(cfg.get_path("train.checkpoint"), device)
+    model, spec = load_checkpoint(cfg.get_path("train.checkpoint"), device)
+    config_spec = FeatureSpec.from_config(cfg)
+    if spec != config_spec:
+        log.warning(
+            "checkpoint was trained with %s, config says %s; following the checkpoint",
+            spec,
+            config_spec,
+        )
     encode_kwargs = {
-        "k_plies": cfg.dotted("features.k_plies", 32),
-        "opening_moves": cfg.dotted("features.opening_moves", 60),
-        "opening_fraction": cfg.dotted("features.opening_fraction", 0.5),
+        "spec": spec,
         "device": device,
         "batch_size": cfg.dotted("eval.embedding_batch_size", 32),
     }
@@ -156,14 +162,23 @@ def cmd_cnn_eval(cfg) -> None:
     candidate_ids = candidates["player_id"].drop_duplicates().to_numpy()
     prototypes = []
     for player_id in candidate_ids:
-        sgfs = candidates.loc[candidates["player_id"] == player_id, "sgf_content"].tolist()
-        prototypes.append(encode_sgfs(model, sgfs, **encode_kwargs).mean(axis=0))
+        gallery = candidates.loc[candidates["player_id"] == player_id]
+        embeddings = encode_sgfs(
+            model,
+            gallery["sgf_content"].tolist(),
+            colors=gallery["color"].tolist(),
+            **encode_kwargs,
+        )
+        prototypes.append(embeddings.mean(axis=0))
     prototypes = np.asarray(prototypes)
     prototypes /= np.linalg.norm(prototypes, axis=1, keepdims=True).clip(min=1e-12)
 
-    meta, question_sgfs = load_questions(paths.questions_csv)
+    meta, question_sgfs, question_colors = load_questions(paths.questions_csv)
     query_embeddings = np.asarray(
-        [encode_sgfs(model, sgfs, **encode_kwargs).mean(axis=0) for sgfs in question_sgfs]
+        [
+            encode_sgfs(model, sgfs, colors=colors, **encode_kwargs).mean(axis=0)
+            for sgfs, colors in zip(question_sgfs, question_colors)
+        ]
     )
     query_embeddings /= np.linalg.norm(query_embeddings, axis=1, keepdims=True).clip(min=1e-12)
     scores = query_embeddings @ prototypes.T

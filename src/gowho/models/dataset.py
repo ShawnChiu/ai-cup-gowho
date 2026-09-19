@@ -7,7 +7,7 @@ import torch
 from torch.utils.data import Dataset
 
 from ..data import GameStore
-from ..features import canonical_transform, game_planes, sample_plies
+from .spec import FeatureSpec, game_frames
 
 
 class GameDataset(Dataset):
@@ -17,21 +17,23 @@ class GameDataset(Dataset):
         rows: np.ndarray,
         player_classes: dict[int, int],
         *,
-        k_plies: int = 32,
-        opening_moves: int = 60,
-        opening_fraction: float = 0.5,
-        orientation: str = "none",
+        spec: FeatureSpec | None = None,
         seed: int = 0,
     ) -> None:
         self.store = store
         self.rows = np.asarray(rows, dtype=np.int64)
-        self.player_classes = player_classes
-        self.k_plies = k_plies
-        self.opening_moves = opening_moves
-        self.opening_fraction = opening_fraction
-        self.orientation = orientation
+        self.spec = spec or FeatureSpec()
         self.seed = seed
         self.epoch = 0
+
+        # Pull the three columns we need out of pandas once. Touching
+        # meta.iloc[row] per sample puts Series construction in the hot path of
+        # every worker, for three scalars.
+        meta = store.meta
+        self.me_is_black = (meta["color"].to_numpy() == "B")[self.rows]
+        player_idx = meta["player_idx"].to_numpy()[self.rows]
+        self.classes = np.array([player_classes[int(p)] for p in player_idx], dtype=np.int64)
+        self.rank_idx = meta["rank_idx"].to_numpy().astype(np.int64)[self.rows]
 
     def __len__(self) -> int:
         return len(self.rows)
@@ -41,27 +43,16 @@ class GameDataset(Dataset):
 
     def __getitem__(self, index: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         row_index = int(self.rows[index])
-        row = self.store.meta.iloc[row_index]
-        moves = self.store.moves(row_index)
-        me_is_black = row["color"] == "B"
         rng = np.random.default_rng(self.seed + self.epoch * 1_000_003 + index)
-        plies = sample_plies(
-            len(moves),
-            me_is_black,
-            self.k_plies,
+        planes = game_frames(
+            self.store.moves(row_index),
+            bool(self.me_is_black[index]),
+            self.spec,
             rng,
-            opening_moves=self.opening_moves,
-            opening_fraction=self.opening_fraction,
+            augment=True,
         )
-        transform = 0
-        if self.orientation == "canonical":
-            transform = canonical_transform(moves)
-        elif self.orientation == "random_d4":
-            transform = int(rng.integers(8))
-        planes = game_planes(moves, plies, me_is_black, transform=transform)
-        player_idx = int(row["player_idx"])
         return (
             torch.from_numpy(planes),
-            torch.tensor(self.player_classes[player_idx], dtype=torch.long),
-            torch.tensor(int(row["rank_idx"]), dtype=torch.long),
+            torch.tensor(self.classes[index], dtype=torch.long),
+            torch.tensor(self.rank_idx[index], dtype=torch.long),
         )

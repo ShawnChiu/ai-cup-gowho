@@ -176,11 +176,17 @@ def build_local_eval(
     return paths
 
 
-def load_questions(path: Path) -> tuple[pd.DataFrame, list[list[str]]]:
-    """Read a question file (mock or official) into ``(meta, per_question_sgfs)``."""
+def load_questions(path: Path) -> tuple[pd.DataFrame, list[list[str]], list[list[str]]]:
+    """Read a question file (mock or official) into ``(meta, sgfs, colors)``.
+
+    The colours are per game and parallel to the SGFs. Both the mock and the
+    official set are black-only today, but the column exists and an encoder
+    that reads it cannot be wrong-footed if that ever changes.
+    """
     df = pd.read_csv(path).fillna("")
-    sgfs = []
+    sgfs, colors = [], []
     for _, row in df.iterrows():
         n = int(row["num_games"])
         sgfs.append([row[f"sgf_{i}"] for i in range(1, n + 1)])
-    return df[["question_id", "num_games"]], sgfs
+        colors.append([row[f"color_{i}"] for i in range(1, n + 1)])
+    return df[["question_id", "num_games"]], sgfs, colors

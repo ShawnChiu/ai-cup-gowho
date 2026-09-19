@@ -2,49 +2,49 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from pathlib import Path
 
 import numpy as np
 import torch
 
-from ..features import game_planes, sample_plies
 from ..sgf import parse_moves
 from .model import GoWhoModel
+from .spec import FeatureSpec, game_frames
 
 
-def load_checkpoint(path: str | Path, device: torch.device) -> GoWhoModel:
-    checkpoint = torch.load(path, map_location=device, weights_only=False)
+def load_checkpoint(path: str | Path, device: torch.device) -> tuple[GoWhoModel, FeatureSpec]:
+    """Load a checkpoint into eval mode, along with its preprocessing spec."""
+    checkpoint = torch.load(path, map_location=device, weights_only=True)
     player_indices = np.asarray(checkpoint["player_indices"])
     model = GoWhoModel(n_players=len(player_indices), **checkpoint["model_kwargs"])
     model.load_state_dict(checkpoint["model"])
-    return model.to(device).eval()
+    spec = FeatureSpec(**checkpoint["features"])
+    return model.to(device).eval(), spec
 
 
 @torch.no_grad()
 def encode_sgfs(
     model: GoWhoModel,
-    sgfs: list[str],
+    sgfs: Sequence[str],
     *,
-    k_plies: int,
-    opening_moves: int,
-    opening_fraction: float,
+    spec: FeatureSpec,
     device: torch.device,
+    colors: Sequence[str] | None = None,
     batch_size: int = 32,
 ) -> np.ndarray:
-    """Encode black SGFs and return one normalized embedding per game."""
+    """Encode games and return one normalized embedding per game.
+
+    ``colors`` is the seat the player held in each game; ``None`` means black
+    throughout, which is what the competition's candidate pool and questions
+    are.
+    """
     frames = []
     rng = np.random.default_rng(0)
-    for sgf in sgfs:
+    for i, sgf in enumerate(sgfs):
         moves = parse_moves(sgf)
-        plies = sample_plies(
-            len(moves),
-            True,
-            k_plies,
-            rng,
-            opening_moves=opening_moves,
-            opening_fraction=opening_fraction,
-        )
-        frames.append(game_planes(moves, plies, True))
+        me_is_black = colors is None or colors[i] == "B"
+        frames.append(game_frames(moves, me_is_black, spec, rng, augment=False))
 
     outputs = []
     for start in range(0, len(frames), batch_size):
