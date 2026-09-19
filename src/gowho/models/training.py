@@ -224,6 +224,7 @@ def train_model(cfg) -> Path:
     scaler = torch.amp.GradScaler("cuda") if scaler_enabled else None
     model.train()
     step = 0
+    validated_at = -1
     for epoch in range(epochs):
         dataset.set_epoch(epoch)
         for frames, player_target, rank_target in loader:
@@ -270,6 +271,7 @@ def train_model(cfg) -> Path:
                     model, val_loader, device, rank_weight=rank_weight, amp=scaler_enabled
                 )
                 log.info("validation step=%d loss=%.5f top1=%.4f", step, val_loss, val_top1)
+                validated_at = step
             if checkpoint_every and step % checkpoint_every == 0:
                 checkpoint_path = checkpoint_dir / f"step_{step:08d}.pt"
                 _save_checkpoint(
@@ -285,7 +287,7 @@ def train_model(cfg) -> Path:
         if max_steps is not None and step >= max_steps:
             break
 
-    if val_loader is not None:
+    if val_loader is not None and step != validated_at:
         val_loss, val_top1 = validate(
             model, val_loader, device, rank_weight=rank_weight, amp=scaler_enabled
         )

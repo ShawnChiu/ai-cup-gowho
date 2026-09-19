@@ -201,6 +201,28 @@ def cmd_cnn_eval(cfg) -> None:
     log.info("CNN/Transformer prototype evaluation [%s split]\n%s", split, result)
 
 
+def apply_run_name(cfg, explicit: set[str]) -> None:
+    """Send a named run's outputs to ``runs/<name>/`` instead of the defaults.
+
+    Without it every run writes to the one path the config names: they append
+    into a shared log and overwrite each other's checkpoints. An explicit
+    ``--set train.checkpoint=...`` still wins, so a name is a default, not a
+    cage.
+    """
+    name = cfg.dotted("run.name", None)
+    if not name:
+        return
+    defaults = {
+        "train.log_file": f"runs/{name}/train.log",
+        "train.checkpoint_dir": f"runs/{name}/checkpoints",
+        "train.checkpoint": f"runs/{name}/final.pt",
+    }
+    train = cfg.setdefault("train", {})
+    for key, value in defaults.items():
+        if key not in explicit:
+            train[key.split(".", 1)[1]] = value
+
+
 COMMANDS = {
     "build-dataset": cmd_build_dataset,
     "make-splits": cmd_make_splits,
@@ -221,12 +243,14 @@ def main(argv: list[str] | None = None) -> int:
         action="append",
         default=[],
         metavar="KEY=VALUE",
-        help="override a config value, e.g. --set eval.gallery_size=40",
+        help="override a config value, e.g. --set eval.gallery_size=40;"
+        " --set run.name=foo puts that run's log and checkpoints under runs/foo/",
     )
     parser.add_argument("--log-level", default="INFO")
     args = parser.parse_args(argv)
 
     cfg = load_config(args.config, args.overrides)
+    apply_run_name(cfg, {override.partition("=")[0].strip() for override in args.overrides})
     log_file = cfg.dotted("train.log_file", None) if args.command == "train" else None
     setup_logging(args.log_level, cfg.get_path("train.log_file") if log_file else None)
     seed_everything(cfg.dotted("seed", 0))
