@@ -16,7 +16,10 @@ from .spec import FeatureSpec, game_frames
 
 def load_checkpoint(path: str | Path, device: torch.device) -> tuple[GoWhoModel, FeatureSpec]:
     """Load a checkpoint into eval mode, along with its preprocessing spec."""
-    checkpoint = torch.load(path, map_location=device, weights_only=True)
+    # Load onto the CPU regardless of where the model will run: the checkpoint
+    # carries plain metadata (``player_indices``) alongside the weights, and
+    # numpy cannot read those back off a CUDA tensor.
+    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
     player_indices = np.asarray(checkpoint["player_indices"])
     model = GoWhoModel(n_players=len(player_indices), **checkpoint["model_kwargs"])
     model.load_state_dict(checkpoint["model"])
