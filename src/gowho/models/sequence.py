@@ -24,10 +24,12 @@ class GameEncoder(nn.Module):
         transformer_ffn: int = 1024,
         max_plies: int = 32,
         dropout: float = 0.1,
+        channels_last: bool = False,
     ) -> None:
         super().__init__()
         self.embedding_dim = embedding_dim
         self.max_plies = max_plies
+        self.channels_last = channels_last
         self.board = BoardEncoder(
             in_channels,
             channels=cnn_channels,
@@ -56,7 +58,10 @@ class GameEncoder(nn.Module):
         if plies > self.max_plies:
             raise ValueError(f"got {plies} plies but max_plies is {self.max_plies}")
         flat = frames.reshape(batch * plies, *frames.shape[2:])
-        flat = flat.contiguous(memory_format=torch.channels_last)
+        if self.channels_last:
+            flat = flat.contiguous(memory_format=torch.channels_last)
+        else:
+            flat = flat.contiguous()
         tokens = self.board(flat).reshape(batch, plies, self.embedding_dim)
         tokens = self.transformer(tokens + self.position[:, :plies])
         return self.output_norm(tokens.mean(dim=1))

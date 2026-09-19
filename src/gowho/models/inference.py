@@ -21,7 +21,9 @@ def load_checkpoint(path: str | Path, device: torch.device) -> tuple[GoWhoModel,
     model = GoWhoModel(n_players=len(player_indices), **checkpoint["model_kwargs"])
     model.load_state_dict(checkpoint["model"])
     spec = FeatureSpec(**checkpoint["features"])
-    return model.to(device).eval(), spec
+    model = model.to(device).eval()
+    model.set_channels_last(device.type == "cuda")
+    return model, spec
 
 
 def _game_seed(sgf: str, seed: int) -> int:

@@ -84,8 +84,7 @@ def train_model(cfg) -> Path:
 
     device = resolve_device(cfg.dotted("train.device", "auto"))
     model = build_model(cfg, len(train_player_indices)).to(device)
-    if device.type == "cuda" and cfg.dotted("train.channels_last", True):
-        model = model.to(memory_format=torch.channels_last)
+    model.set_channels_last(device.type == "cuda" and cfg.dotted("train.channels_last", True))
     epochs = cfg.dotted("train.epochs", 1)
     log.info(
         "training started device=%s games=%d players=%d batch_size=%d epochs=%d",

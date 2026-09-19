@@ -46,6 +46,15 @@ class GoWhoModel(nn.Module):
         )
         self.rank_head = RankHead(embedding_dim, n_ranks)
 
+    def set_channels_last(self, enabled: bool) -> None:
+        """Switch the NHWC path on (CUDA) or off (CPU).
+
+        Memory layout is a property of the run, not of the architecture, so it
+        is set here rather than stored in the checkpoint's ``model_kwargs``.
+        """
+        self.encoder.channels_last = enabled
+        self.to(memory_format=torch.channels_last if enabled else torch.contiguous_format)
+
     def encode(self, frames: torch.Tensor) -> torch.Tensor:
         return self.encoder(frames)
 
