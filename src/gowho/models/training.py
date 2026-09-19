@@ -45,20 +45,80 @@ def _save_checkpoint(
     cfg,
     train_player_indices: np.ndarray,
     step: int,
+    epoch: int = 0,
+    optimizer=None,
+    scaler=None,
 ) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
-    torch.save(
-        {
-            "model": model.state_dict(),
-            "model_kwargs": _model_kwargs(cfg),
-            "features": FeatureSpec.from_config(cfg).as_dict(),
-            # A tensor, not the numpy array: it keeps the checkpoint loadable
-            # with weights_only=True.
-            "player_indices": torch.as_tensor(train_player_indices),
-            "step": step,
-        },
-        output,
-    )
+    state = {
+        "model": model.state_dict(),
+        "model_kwargs": _model_kwargs(cfg),
+        "features": FeatureSpec.from_config(cfg).as_dict(),
+        # A tensor, not the numpy array: it keeps the checkpoint loadable
+        # with weights_only=True.
+        "player_indices": torch.as_tensor(train_player_indices),
+        "step": step,
+        # Where the *next* run should start counting epochs, so a resumed run
+        # draws different plies instead of replaying epoch 0's sampling.
+        "epoch": epoch,
+    }
+    # Roughly triples the file (AdamW carries two moments per parameter), and
+    # it is what makes `train.resume` a real continuation rather than a warm
+    # start from the weights alone.
+    if optimizer is not None:
+        state["optimizer"] = optimizer.state_dict()
+    if scaler is not None:
+        state["scaler"] = scaler.state_dict()
+    torch.save(state, output)
+
+
+def _load_resume(
+    path: Path, model: GoWhoModel, optimizer, scaler, cfg, steps_per_epoch: int
+) -> tuple[int, int]:
+    """Restore a previous run into ``model``/``optimizer``; return (step, epoch).
+
+    Checkpoints written before optimizer state was saved still load: the
+    weights come back and only the AdamW moments restart, which is a warm
+    start rather than an exact continuation. Either way the learning-rate
+    schedule belongs to the *new* run -- it warms up and decays over the steps
+    this invocation is asked to run.
+    """
+    log = get_logger()
+    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+
+    saved_kwargs = checkpoint.get("model_kwargs", {})
+    changed = {
+        key: (value, saved_kwargs[key])
+        for key, value in _model_kwargs(cfg).items()
+        if key in saved_kwargs and saved_kwargs[key] != value
+    }
+    if changed:
+        # load_state_dict below would fail on a shape mismatch anyway; say why.
+        log.warning(
+            "resume: config disagrees with the checkpoint (config, checkpoint): %s", changed
+        )
+    model.load_state_dict(checkpoint["model"])
+
+    if "optimizer" in checkpoint:
+        optimizer.load_state_dict(checkpoint["optimizer"])
+        # The saved param_groups carry the decayed learning rate; LambdaLR would
+        # latch onto it as the base and scale the whole new run down from there.
+        for group in optimizer.param_groups:
+            group["lr"] = group["initial_lr"] = cfg.dotted("train.learning_rate", 3e-4)
+    else:
+        log.warning("resume: %s has no optimizer state, warm-starting the weights only", path)
+    if scaler is not None and "scaler" in checkpoint:
+        scaler.load_state_dict(checkpoint["scaler"])
+
+    step = int(checkpoint.get("step", 0))
+    # Checkpoints from before this field existed get an epoch inferred from the
+    # step count; without it the resumed run would set_epoch(0) and replay the
+    # first epoch's ply draws move for move. Rounded *up*: any progress into an
+    # epoch means the next run should move past it, and steps-per-epoch shifts
+    # slightly with the holdout size, so the division rarely comes out exact.
+    epoch = int(checkpoint.get("epoch", math.ceil(step / max(1, steps_per_epoch))))
+    log.info("resumed from %s at step=%d epoch=%d", path, step, epoch)
+    return step, epoch
 
 
 def split_holdout(rows: np.ndarray, n_val: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
@@ -203,6 +263,18 @@ def train_model(cfg) -> Path:
         lr=cfg.dotted("train.learning_rate", 3e-4),
         weight_decay=cfg.dotted("train.weight_decay", 1e-4),
     )
+    scaler_enabled = device.type == "cuda" and cfg.dotted("train.amp", True)
+    scaler = torch.amp.GradScaler("cuda") if scaler_enabled else None
+
+    start_step, start_epoch = 0, 0
+    if cfg.dotted("train.resume", None):
+        start_step, start_epoch = _load_resume(
+            cfg.get_path("train.resume"), model, optimizer, scaler, cfg, len(loader)
+        )
+
+    # Built after the resume and counting only this run's steps: `step` below
+    # carries on from the checkpoint so logs and checkpoint names stay ordered,
+    # but the warmup and cosine span the epochs asked for *now*.
     scheduler = torch.optim.lr_scheduler.LambdaLR(
         optimizer,
         lambda completed: lr_factor(
@@ -220,13 +292,15 @@ def train_model(cfg) -> Path:
     log_every = cfg.dotted("train.log_every", 20)
     checkpoint_every = cfg.dotted("train.checkpoint_every_steps", 0)
     checkpoint_dir = cfg.get_path("train.checkpoint_dir")
-    scaler_enabled = device.type == "cuda" and cfg.dotted("train.amp", True)
-    scaler = torch.amp.GradScaler("cuda") if scaler_enabled else None
     model.train()
-    step = 0
+    step = start_step
+    # Where a later resume should pick the epoch counter up; the sampling rng is
+    # keyed on it, so reusing an epoch number would replay its exact ply draws.
+    next_epoch = start_epoch
     validated_at = -1
-    for epoch in range(epochs):
+    for epoch in range(start_epoch, start_epoch + epochs):
         dataset.set_epoch(epoch)
+        next_epoch = epoch + 1
         for frames, player_target, rank_target in loader:
             frames = frames.to(device, non_blocking=True)
             player_target = player_target.to(device, non_blocking=True)
@@ -258,7 +332,7 @@ def train_model(cfg) -> Path:
                 scaler.update()
             scheduler.step()
             step += 1
-            if step == 1 or step % log_every == 0:
+            if step == start_step + 1 or step % log_every == 0:
                 log.info(
                     "epoch=%d step=%d loss=%.5f lr=%.2e",
                     epoch + 1,
@@ -279,12 +353,17 @@ def train_model(cfg) -> Path:
                     cfg=cfg,
                     train_player_indices=train_player_indices,
                     step=step,
+                    epoch=next_epoch,
+                    optimizer=optimizer,
+                    scaler=scaler,
                     output=checkpoint_path,
                 )
                 log.info("periodic checkpoint written to %s", checkpoint_path)
-            if max_steps is not None and step >= max_steps:
+            # Relative to this run: on a resume `step` starts in the thousands,
+            # and max_steps is how many more to do, not where to stop.
+            if max_steps is not None and step - start_step >= max_steps:
                 break
-        if max_steps is not None and step >= max_steps:
+        if max_steps is not None and step - start_step >= max_steps:
             break
 
     if val_loader is not None and step != validated_at:
@@ -300,6 +379,9 @@ def train_model(cfg) -> Path:
         cfg=cfg,
         train_player_indices=train_player_indices,
         step=step,
+        epoch=next_epoch,
+        optimizer=optimizer,
+        scaler=scaler,
     )
     log.info("checkpoint written to %s after %d steps", output, step)
     return Path(output)

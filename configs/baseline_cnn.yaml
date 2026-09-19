@@ -20,7 +20,13 @@ train:
   # in workers rather than starving the GPU from the training loop.
   num_workers: 4
   epochs: 1
+  # How many more steps this invocation runs, not where the step counter stops:
+  # on a resume the counter carries on from the checkpoint.
   max_steps: null
+  # Continue a previous run: --set train.resume=runs/CNN_test1/final.pt. The
+  # weights, AdamW moments and step/epoch counters come back; the LR schedule
+  # below is the new run's own, warming up and decaying over `epochs` again.
+  resume: null
   learning_rate: 0.0003
   weight_decay: 0.0001
   # ArcFace at scale=32 is prone to diverging in the first few hundred steps

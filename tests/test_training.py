@@ -130,6 +130,27 @@ def test_encoding_does_not_depend_on_batching(cfg):
     np.testing.assert_allclose(together, alone, atol=1e-4)
 
 
+def test_resume_continues_the_counters_and_the_optimizer(cfg):
+    first = train_model(cfg)
+    state = torch.load(first, map_location="cpu", weights_only=True)
+    assert state["step"] == 2 and state["epoch"] == 1
+    # Without the moments a resume is a warm start, not a continuation.
+    assert "optimizer" in state
+
+    cfg["train"]["resume"] = str(first)
+    cfg["train"]["checkpoint"] = str(first.parent / "resumed.pt")
+    resumed = torch.load(train_model(cfg), map_location="cpu", weights_only=True)
+
+    # max_steps is 2 *more* steps, and the epoch counter moves on so the second
+    # run draws different plies instead of replaying epoch 0.
+    assert resumed["step"] == 4 and resumed["epoch"] == 2
+    assert not torch.equal(
+        resumed["model"]["identity_head.weight"], state["model"]["identity_head.weight"]
+    )
+    # The decayed LR in the restored param_groups must not become the new base.
+    assert resumed["optimizer"]["param_groups"][0]["initial_lr"] == pytest.approx(3e-4)
+
+
 def test_holdout_is_disjoint_and_capped():
     rows = np.arange(100, 200)
 
