@@ -22,4 +22,8 @@ train:
   max_steps: 1
   amp: false
   channels_last: false
+  # Own paths, or a smoke run appends to the real training log and drops
+  # checkpoints into the baseline run's directory.
+  log_file: data/processed/checkpoints/smoke.log
+  checkpoint_dir: data/processed/checkpoints/smoke
   checkpoint: data/processed/checkpoints/smoke.pt

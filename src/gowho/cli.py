@@ -23,7 +23,7 @@ from .evaluate import top_k_accuracy
 from .localeval import LocalEvalSet, build_local_eval, load_questions
 from .splits import build_splits, load_splits, players_in
 from .utils.config import load_config
-from .utils.logging import setup_logging
+from .utils.logging import get_logger, setup_logging
 from .utils.seed import seed_everything
 
 
@@ -40,7 +40,7 @@ def cmd_build_dataset(cfg) -> None:
         chunk_size=cfg.dotted("data.chunk_size", 20_000),
         limit_per_file=cfg.dotted("data.limit_per_file", None),
     )
-    log = setup_logging()
+    log = get_logger()
     # meta["rank"], not meta.rank -- the latter is DataFrame.rank.
     log.info(
         "games=%d players=%d ranks=%d",
@@ -90,7 +90,7 @@ def cmd_ngram(cfg) -> None:
     """Run the opening-ngram baseline against the local eval set."""
     from .baselines.ngram import OpeningNgramMatcher
 
-    log = setup_logging()
+    log = get_logger()
     split = cfg.dotted("eval.run_on", "val")
     paths = LocalEvalSet.at(cfg.get_path("eval.out_dir"), split)
     if not paths.candidates_csv.exists():
@@ -137,7 +137,7 @@ def cmd_cnn_eval(cfg) -> None:
     from .models.spec import FeatureSpec
     from .utils.device import resolve_device
 
-    log = setup_logging()
+    log = get_logger()
     split = cfg.dotted("eval.run_on", "val")
     paths = LocalEvalSet.at(cfg.get_path("eval.out_dir"), split)
     if not paths.candidates_csv.exists():
