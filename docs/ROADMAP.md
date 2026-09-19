@@ -104,6 +104,11 @@ VRAM:      約 5–6 GB（8 GB 顯卡放得下）
 **評判標準**：CNN 只有在 **5 盤查詢**的 Top-5 上勝過 n-gram 才算有價值。
 整體 Top-5 持平沒有意義 —— 那只是兩個模型都在 15/20 盤查詢上滿分。
 
+**目前訓練迴圈的缺口**（第一版刻意從簡，正式長跑前要補）：
+- 沒有 LR warmup 與 schedule。ArcFace scale=32 在沒有 warmup 時初期容易發散
+- 沒有梯度裁剪
+- 訓練中沒有驗證迴圈，只能靠事後的 `cnn-eval`，中途看不出過擬合
+
 ### W4 — Ensemble
 n-gram 與 CNN embedding 正交性高，score-level 加權融合。
 用 val 調權重，**test split 留到最後一次**。
