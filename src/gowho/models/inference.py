@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -23,6 +24,12 @@ def load_checkpoint(path: str | Path, device: torch.device) -> tuple[GoWhoModel,
     return model.to(device).eval(), spec
 
 
+def _game_seed(sgf: str, seed: int) -> int:
+    """A seed that depends only on the game itself, not on where it was called from."""
+    digest = hashlib.blake2b(sgf.encode("utf-8"), digest_size=8).digest()
+    return (int.from_bytes(digest, "big") ^ seed) % (2**63)
+
+
 @torch.no_grad()
 def encode_sgfs(
     model: GoWhoModel,
@@ -32,24 +39,37 @@ def encode_sgfs(
     device: torch.device,
     colors: Sequence[str] | None = None,
     batch_size: int = 32,
+    samples: int = 1,
+    seed: int = 0,
 ) -> np.ndarray:
     """Encode games and return one normalized embedding per game.
 
     ``colors`` is the seat the player held in each game; ``None`` means black
     throughout, which is what the competition's candidate pool and questions
     are.
+
+    Every game is seeded from its own contents, so which plies get sampled does
+    not depend on how the games were batched or on how many calls came before:
+    two evaluation runs compare like with like. ``samples`` averages several
+    ply draws per game, trading time for a less noisy embedding.
     """
     frames = []
-    rng = np.random.default_rng(0)
     for i, sgf in enumerate(sgfs):
         moves = parse_moves(sgf)
         me_is_black = colors is None or colors[i] == "B"
-        frames.append(game_frames(moves, me_is_black, spec, rng, augment=False))
+        rng = np.random.default_rng(_game_seed(sgf, seed))
+        for _ in range(samples):
+            frames.append(game_frames(moves, me_is_black, spec, rng, augment=False))
+
+    if not frames:
+        return np.zeros((0, model.encoder.embedding_dim), dtype=np.float32)
 
     outputs = []
     for start in range(0, len(frames), batch_size):
         batch = torch.from_numpy(np.stack(frames[start : start + batch_size])).to(device)
         outputs.append(model.encode(batch).cpu().numpy())
     embeddings = np.concatenate(outputs, axis=0)
+    if samples > 1:
+        embeddings = embeddings.reshape(len(sgfs), samples, -1).mean(axis=1)
     norms = np.linalg.norm(embeddings, axis=1, keepdims=True).clip(min=1e-12)
     return embeddings / norms

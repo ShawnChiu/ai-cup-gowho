@@ -33,3 +33,6 @@ train:
 eval:
   device: auto
   embedding_batch_size: 32
+  # Ply sampling is random, so one draw per game is a noisy embedding. Raise
+  # this to average several draws at a proportional cost in time.
+  ply_samples: 1

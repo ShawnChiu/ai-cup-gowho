@@ -156,6 +156,8 @@ def cmd_cnn_eval(cfg) -> None:
         "spec": spec,
         "device": device,
         "batch_size": cfg.dotted("eval.embedding_batch_size", 32),
+        "samples": cfg.dotted("eval.ply_samples", 1),
+        "seed": cfg.dotted("seed", 0),
     }
 
     candidates = pd.read_csv(paths.candidates_csv)
