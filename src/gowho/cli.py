@@ -160,11 +160,14 @@ def cmd_cnn_eval(cfg) -> None:
         "seed": cfg.dotted("seed", 0),
     }
 
+    # Encoding the pool is 400 x 100 games x k_plies board forwards, which is
+    # tens of minutes even on a GPU, so it reports progress as it goes.
     candidates = pd.read_csv(paths.candidates_csv)
-    candidate_ids = candidates["player_id"].drop_duplicates().to_numpy()
+    galleries = list(candidates.groupby("player_id", sort=True))
+    candidate_ids = np.array([player_id for player_id, _ in galleries])
+    log.info("encoding %d candidate galleries", len(galleries))
     prototypes = []
-    for player_id in candidate_ids:
-        gallery = candidates.loc[candidates["player_id"] == player_id]
+    for done, (_, gallery) in enumerate(galleries, start=1):
         embeddings = encode_sgfs(
             model,
             gallery["sgf_content"].tolist(),
@@ -172,16 +175,19 @@ def cmd_cnn_eval(cfg) -> None:
             **encode_kwargs,
         )
         prototypes.append(embeddings.mean(axis=0))
+        if done % 25 == 0 or done == len(galleries):
+            log.info("  candidates %d/%d", done, len(galleries))
     prototypes = np.asarray(prototypes)
     prototypes /= np.linalg.norm(prototypes, axis=1, keepdims=True).clip(min=1e-12)
 
     meta, question_sgfs, question_colors = load_questions(paths.questions_csv)
-    query_embeddings = np.asarray(
-        [
-            encode_sgfs(model, sgfs, colors=colors, **encode_kwargs).mean(axis=0)
-            for sgfs, colors in zip(question_sgfs, question_colors)
-        ]
-    )
+    log.info("encoding %d questions", len(question_sgfs))
+    queries = []
+    for done, (sgfs, colors) in enumerate(zip(question_sgfs, question_colors), start=1):
+        queries.append(encode_sgfs(model, sgfs, colors=colors, **encode_kwargs).mean(axis=0))
+        if done % 50 == 0 or done == len(question_sgfs):
+            log.info("  questions %d/%d", done, len(question_sgfs))
+    query_embeddings = np.asarray(queries)
     query_embeddings /= np.linalg.norm(query_embeddings, axis=1, keepdims=True).clip(min=1e-12)
     scores = query_embeddings @ prototypes.T
     answers = pd.read_csv(paths.answers_csv)

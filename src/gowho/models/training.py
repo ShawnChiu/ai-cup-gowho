@@ -73,16 +73,19 @@ def train_model(cfg) -> Path:
 
     spec = FeatureSpec.from_config(cfg)
     dataset = GameDataset(store, rows, player_classes, spec=spec, seed=cfg.dotted("seed", 0))
+    device = resolve_device(cfg.dotted("train.device", "auto"))
     loader = DataLoader(
         dataset,
         batch_size=cfg.dotted("train.batch_size", 24),
         shuffle=True,
         num_workers=cfg.dotted("train.num_workers", 0),
-        pin_memory=torch.cuda.is_available(),
+        pin_memory=device.type == "cuda",
         drop_last=False,
+        # Not persistent on purpose: set_epoch below relies on workers being
+        # respawned each epoch to pick up the new sampling seed.
+        persistent_workers=False,
     )
 
-    device = resolve_device(cfg.dotted("train.device", "auto"))
     model = build_model(cfg, len(train_player_indices)).to(device)
     model.set_channels_last(device.type == "cuda" and cfg.dotted("train.channels_last", True))
     epochs = cfg.dotted("train.epochs", 1)

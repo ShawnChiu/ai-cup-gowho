@@ -16,7 +16,9 @@ model:
 train:
   device: auto
   batch_size: 24
-  num_workers: 0
+  # game_planes is numba-heavy (k_plies board snapshots per sample), so it runs
+  # in workers rather than starving the GPU from the training loop.
+  num_workers: 4
   epochs: 1
   max_steps: null
   learning_rate: 0.0003
