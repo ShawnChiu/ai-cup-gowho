@@ -26,6 +26,11 @@ class ArcFaceHead(nn.Module):
         self.margin = margin
         self.cos_margin = math.cos(margin)
         self.sin_margin = math.sin(margin)
+        # Past theta = pi - m the curve cos(theta + m) turns back upwards, so
+        # the margin would reward the very worst predictions. Beyond that point
+        # fall back to a monotone linear penalty (the InsightFace convention).
+        self.threshold = math.cos(math.pi - margin)
+        self.margin_penalty = math.sin(math.pi - margin) * margin
 
     def forward(
         self, embeddings: torch.Tensor, targets: torch.Tensor | None = None
@@ -35,6 +40,7 @@ class ArcFaceHead(nn.Module):
             return cosine * self.scale
         sine = torch.sqrt((1.0 - cosine.square()).clamp_min(1e-7))
         phi = cosine * self.cos_margin - sine * self.sin_margin
+        phi = torch.where(cosine > self.threshold, phi, cosine - self.margin_penalty)
         one_hot = F.one_hot(targets, num_classes=self.weight.shape[0]).to(cosine.dtype)
         return (one_hot * phi + (1.0 - one_hot) * cosine) * self.scale
 

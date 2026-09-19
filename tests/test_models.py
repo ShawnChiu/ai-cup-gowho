@@ -38,3 +38,18 @@ def test_arcface_head_preserves_non_target_logits():
     assert with_margin.shape == (2, 3)
     assert torch.allclose(with_margin[0, 1:], without_margin[0, 1:])
     assert torch.allclose(with_margin[1, [0, 2]], without_margin[1, [0, 2]])
+
+
+def test_arcface_margin_never_rewards_a_badly_wrong_target():
+    """Past theta = pi - m the naive cos(theta + m) turns back upwards."""
+    import torch.nn.functional as F
+
+    head = ArcFaceHead(embedding_dim=4, n_classes=3, scale=1.0, margin=0.5)
+    # An embedding pointing straight away from its own class weight: the worst
+    # possible prediction, cosine = -1.
+    embeddings = -F.normalize(head.weight)[0:1] * 3.0
+    targets = torch.tensor([0])
+
+    with_margin = head(embeddings, targets)
+    without_margin = head(embeddings)
+    assert with_margin[0, 0] < without_margin[0, 0]
