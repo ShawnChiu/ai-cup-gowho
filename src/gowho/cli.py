@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .data import RANKS, GameStore, build_store
+from .data import META_FILE, RANKS, GameStore, build_store
 from .evaluate import accuracy_by_group, top_k_accuracy
 from .localeval import LocalEvalSet, build_local_eval, load_questions
 from .splits import build_splits, load_splits, players_in
@@ -86,11 +86,17 @@ def cmd_make_eval(cfg) -> None:
         )
 
 
-def cmd_ngram(cfg) -> None:
-    """Run the opening-ngram baseline against the local eval set."""
+def _run_ngram(cfg, log) -> tuple[object, np.ndarray, np.ndarray, np.ndarray, str]:
+    """Fit the n-gram baseline on the local eval set and score its questions.
+
+    Shared by :func:`cmd_ngram` and :func:`cmd_rank_eval` so the two commands
+    cannot drift apart; both report the same all-ranks headline.
+
+    Returns the fitted matcher, the score matrix, the true ``player_id`` per
+    question, the per-question query size, and the split that was used.
+    """
     from .baselines.ngram import OpeningNgramMatcher
 
-    log = setup_logging()
     split = cfg.dotted("eval.run_on", "val")
     paths = LocalEvalSet.at(cfg.get_path("eval.out_dir"), split)
     if not paths.candidates_csv.exists():
@@ -115,47 +121,44 @@ def cmd_ngram(cfg) -> None:
 
     answers = pd.read_csv(paths.answers_csv)
     truth = answers.set_index("question_id").loc[meta["question_id"], "player_id"].to_numpy()
+    return matcher, scores, truth, meta["num_games"].to_numpy(), split
 
-    result = top_k_accuracy(
-        scores,
-        matcher.candidate_ids,
-        truth,
-        query_sizes=meta["num_games"].to_numpy(),
-    )
+
+def cmd_ngram(cfg) -> None:
+    """Run the opening-ngram baseline against the local eval set."""
+    log = setup_logging()
+    matcher, scores, truth, query_sizes, split = _run_ngram(cfg, log)
+
+    result = top_k_accuracy(scores, matcher.candidate_ids, truth, query_sizes=query_sizes)
     log.info("opening n-gram baseline [%s split]\n%s", split, result)
+
+
+def _ranks_of(player_rank: pd.Series, player_ids, what: str) -> np.ndarray:
+    """Look up each player's rank, naming the mismatch when the store is stale."""
+    missing = [pid for pid in player_ids if pid not in player_rank.index]
+    if missing:
+        raise SystemExit(
+            f"{len(missing)} {what} are absent from the game store "
+            f"(first: {missing[0]}); data.store_dir and eval.out_dir are out of "
+            "sync -- rebuild the eval set with `make eval-split`"
+        )
+    return np.asarray([player_rank[pid] for pid in player_ids])
 
 
 def cmd_rank_eval(cfg) -> None:
     """Measure identification among players of the same rank."""
-    from .baselines.ngram import OpeningNgramMatcher
-
     log = setup_logging()
-    split = cfg.dotted("eval.run_on", "val")
-    paths = LocalEvalSet.at(cfg.get_path("eval.out_dir"), split)
-    store = GameStore.open(cfg.get_path("data.store_dir"))
-    if not paths.candidates_csv.exists():
-        raise SystemExit(f"{paths.candidates_csv} missing; run `make eval-split` first")
+    # ranks live in the store, so check both inputs before the six-second fit
+    store_dir = cfg.get_path("data.store_dir")
+    if not (store_dir / META_FILE).exists():
+        raise SystemExit(f"{store_dir / META_FILE} missing; run `make dataset` first")
 
-    candidates = pd.read_csv(paths.candidates_csv)
-    by_player = {
-        pid: group["sgf_content"].tolist()
-        for pid, group in candidates.groupby("player_id", sort=True)
-    }
-    matcher = OpeningNgramMatcher(
-        n_opening=cfg.dotted("ngram.n_opening", 30),
-        orders=tuple(cfg.dotted("ngram.orders", [1, 2, 3])),
-        min_df=cfg.dotted("ngram.min_df", 2),
-        sublinear_tf=cfg.dotted("ngram.sublinear_tf", True),
-    ).fit(by_player)
+    matcher, scores, truth, query_sizes, split = _run_ngram(cfg, log)
 
-    meta, question_sgfs = load_questions(paths.questions_csv)
-    scores = matcher.score(question_sgfs)
-    answers = pd.read_csv(paths.answers_csv)
-    truth = answers.set_index("question_id").loc[meta["question_id"], "player_id"].to_numpy()
+    store = GameStore.open(store_dir)
     player_rank = store.meta.drop_duplicates("player_id").set_index("player_id")["rank"]
-    candidate_ranks = np.asarray([player_rank[pid] for pid in matcher.candidate_ids])
-    truth_ranks = np.asarray([player_rank[pid] for pid in truth])
-    query_sizes = meta["num_games"].to_numpy()
+    candidate_ranks = _ranks_of(player_rank, matcher.candidate_ids, "candidates")
+    truth_ranks = _ranks_of(player_rank, truth, "answers")
 
     all_result = top_k_accuracy(scores, matcher.candidate_ids, truth, query_sizes=query_sizes)
     log.info("opening n-gram baseline [%s split, all ranks]\n%s", split, all_result)
