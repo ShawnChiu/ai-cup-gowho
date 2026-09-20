@@ -90,8 +90,8 @@ def _load_resume(
     Checkpoints written before optimizer state was saved still load: the
     weights come back and only the AdamW moments restart, which is a warm
     start rather than an exact continuation. Either way the learning-rate
-    schedule belongs to the *new* run -- it warms up and decays over the steps
-    this invocation is asked to run.
+    curve is keyed on the returned global step, so the resumed run carries on
+    down the same decay instead of warming up again.
     """
     log = get_logger()
     checkpoint = torch.load(path, map_location="cpu", weights_only=True)
@@ -282,26 +282,6 @@ def train_model(cfg) -> Path:
     if max_steps is not None:
         total_steps = min(total_steps, max_steps)
     warmup_steps = cfg.dotted("train.warmup_steps", 0)
-    # The LR curve belongs to the whole training plan, not to one invocation.
-    # With train.resume stitching epochs together, a per-run cosine would decay
-    # to the floor and jump back to full rate at every restart -- warm restarts,
-    # not the single decay the config describes. schedule_epochs says how long
-    # the plan is; unset means this run is the whole of it.
-    schedule_epochs = cfg.dotted("train.schedule_epochs", None)
-    schedule_steps = len(loader) * schedule_epochs if schedule_epochs else total_steps
-    log.info(
-        "training started device=%s games=%d holdout=%d players=%d batch_size=%d epochs=%d"
-        " steps=%d schedule_steps=%d warmup=%d",
-        device,
-        len(dataset),
-        len(val_rows),
-        len(train_player_indices),
-        batch_size,
-        epochs,
-        total_steps,
-        schedule_steps,
-        warmup_steps,
-    )
 
     optimizer = torch.optim.AdamW(model.parameters(), **_optimizer_kwargs(cfg))
     start_step, start_epoch = 0, 0
@@ -309,6 +289,31 @@ def train_model(cfg) -> Path:
         start_step, start_epoch = _load_resume(
             cfg.get_path("train.resume"), model, optimizer, cfg, len(loader)
         )
+
+    # The LR curve belongs to the whole training plan, not to one invocation.
+    # With train.resume stitching epochs together, a per-run cosine would decay
+    # to the floor and jump back to full rate at every restart -- warm restarts,
+    # not the single decay the config describes. schedule_epochs says how long
+    # the plan is. Unset means "this run is the rest of it", which has to be
+    # measured from the resumed step: schedule_steps=total_steps alone would
+    # put a resumed run past the end of its own curve on its first step and
+    # train the whole thing at min_lr_factor.
+    schedule_epochs = cfg.dotted("train.schedule_epochs", None)
+    schedule_steps = len(loader) * schedule_epochs if schedule_epochs else start_step + total_steps
+    log.info(
+        "training started device=%s games=%d holdout=%d players=%d batch_size=%d epochs=%d"
+        " start_step=%d steps=%d schedule_steps=%d warmup=%d",
+        device,
+        len(dataset),
+        len(val_rows),
+        len(train_player_indices),
+        batch_size,
+        epochs,
+        start_step,
+        total_steps,
+        schedule_steps,
+        warmup_steps,
+    )
 
     # Built after the resume so it can offset by start_step: LambdaLR counts
     # from 0 every run, but the curve is keyed on the global step, so a resumed

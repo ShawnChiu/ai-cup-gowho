@@ -304,6 +304,27 @@ def test_resumed_run_continues_the_lr_curve(cfg):
     assert "step=4 " in logged[1] and "lr=3.91e-04" in logged[1]
 
 
+def test_resumed_run_without_schedule_epochs_keeps_decaying(cfg):
+    """schedule_epochs unset used to pin a resumed run at min_lr_factor for its whole length.
+
+    schedule_steps was this invocation's step count while the curve was keyed on
+    the global step, so a run resuming at step 2 of a 2-step plan was already
+    past the end of its own cosine and trained entirely at the floor.
+    """
+    cfg["train"]["warmup_steps"] = 1
+    cfg["train"]["learning_rate"] = 4e-4
+
+    first = train_model(cfg)
+    cfg["train"]["resume"] = str(first)
+    cfg["train"]["checkpoint"] = str(first.parent / "resumed.pt")
+    logged = [m for m in _train_and_collect_logs(cfg) if m.startswith("epoch=")]
+
+    # The plan now runs to start_step + this run's steps = 4, so the resumed run
+    # decays across its own two steps instead of sitting at 0.05 x 4e-4 = 2e-05.
+    assert "step=3 " in logged[0] and "lr=3.05e-04" in logged[0]
+    assert "step=4 " in logged[1] and "lr=1.15e-04" in logged[1]
+
+
 def test_resume_reapplies_the_configured_weight_decay(cfg):
     """Only the LR used to be restored from the config; the rest came back from the checkpoint.
 

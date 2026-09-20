@@ -108,7 +108,8 @@ VRAM:      約 5–6 GB（8 GB 顯卡放得下）
 - LR 先線性 warmup 500 步（ArcFace scale=32 在全速 LR 下初期容易發散），
   之後 cosine 衰減到 `min_lr_factor` 倍，步數上限由 `epochs x len(loader)` 與 `max_steps` 取小
 - 用 `resume` 把多個 epoch 拼成一次長跑時要設 `schedule_epochs`（整個計畫的 epoch 數）。
-  排程吃的是全域 step，沒設的話每個 run 都會重跑一次 warmup 並重新衰減，變成 warm restarts
+  排程吃的是全域 step，沒設的話計畫長度只算到這個 run 結束，
+  每個 run 都會一路衰減到 `min_lr_factor` 再讓下一個 run 把 LR 接回半途，變成 warm restarts
 - 拼長跑要用整個 epoch，不要用 `max_steps` 切：在 epoch 中間停下時 checkpoint 記的已經是
   下一個 epoch，被中斷那一輪剩下的 batch 不會補跑。訓練集 573,404 盤、batch 24，
   約 23,850 步/epoch = 18.3M 盤面，對上 18M 盤面/小時 ≈ **1 小時一個 epoch**，
