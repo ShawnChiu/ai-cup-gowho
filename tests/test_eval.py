@@ -59,3 +59,21 @@ def test_shape_mismatches_are_caught():
         top_k_accuracy(np.zeros((2, 3)), np.array(["a", "b"]), np.array(["a", "b"]))
     with pytest.raises(ValueError):
         top_k_accuracy(np.zeros((2, 2)), np.array(["a", "b"]), np.array(["a"]))
+
+
+def test_questions_without_colour_columns_default_to_black(tmp_path):
+    """The official file layout is unconfirmed; ngram never needed the colours."""
+    import pandas as pd
+
+    from gowho.localeval import load_questions
+
+    path = tmp_path / "questions.csv"
+    pd.DataFrame(
+        {"question_id": ["q0"], "num_games": [2], "sgf_1": ["(;B[aa])"], "sgf_2": ["(;B[bb])"]}
+    ).to_csv(path, index=False)
+
+    meta, sgfs, colors = load_questions(path)
+
+    assert list(meta["question_id"]) == ["q0"]
+    assert sgfs == [["(;B[aa])", "(;B[bb])"]]
+    assert colors == [["B", "B"]]
