@@ -47,7 +47,6 @@ def _save_checkpoint(
     step: int,
     epoch: int = 0,
     optimizer=None,
-    scaler=None,
 ) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     state = {
@@ -67,13 +66,11 @@ def _save_checkpoint(
     # start from the weights alone.
     if optimizer is not None:
         state["optimizer"] = optimizer.state_dict()
-    if scaler is not None:
-        state["scaler"] = scaler.state_dict()
     torch.save(state, output)
 
 
 def _load_resume(
-    path: Path, model: GoWhoModel, optimizer, scaler, cfg, steps_per_epoch: int
+    path: Path, model: GoWhoModel, optimizer, cfg, steps_per_epoch: int
 ) -> tuple[int, int]:
     """Restore a previous run into ``model``/``optimizer``; return (step, epoch).
 
@@ -107,8 +104,6 @@ def _load_resume(
             group["lr"] = group["initial_lr"] = cfg.dotted("train.learning_rate", 3e-4)
     else:
         log.warning("resume: %s has no optimizer state, warm-starting the weights only", path)
-    if scaler is not None and "scaler" in checkpoint:
-        scaler.load_state_dict(checkpoint["scaler"])
 
     step = int(checkpoint.get("step", 0))
     # Checkpoints from before this field existed get an epoch inferred from the
@@ -263,13 +258,10 @@ def train_model(cfg) -> Path:
         lr=cfg.dotted("train.learning_rate", 3e-4),
         weight_decay=cfg.dotted("train.weight_decay", 1e-4),
     )
-    scaler_enabled = device.type == "cuda" and cfg.dotted("train.amp", True)
-    scaler = torch.amp.GradScaler("cuda") if scaler_enabled else None
-
     start_step, start_epoch = 0, 0
     if cfg.dotted("train.resume", None):
         start_step, start_epoch = _load_resume(
-            cfg.get_path("train.resume"), model, optimizer, scaler, cfg, len(loader)
+            cfg.get_path("train.resume"), model, optimizer, cfg, len(loader)
         )
 
     # Built after the resume and counting only this run's steps: `step` below
@@ -292,6 +284,10 @@ def train_model(cfg) -> Path:
     log_every = cfg.dotted("train.log_every", 20)
     checkpoint_every = cfg.dotted("train.checkpoint_every_steps", 0)
     checkpoint_dir = cfg.get_path("train.checkpoint_dir")
+    # bf16 has fp32's exponent range, so gradients do not underflow and a
+    # GradScaler has nothing to do: its scale would only climb until it
+    # overflowed and cost an unscale_ sync every step on the way there.
+    amp_enabled = device.type == "cuda" and cfg.dotted("train.amp", True)
     model.train()
     step = start_step
     # Where a later resume should pick the epoch counter up; the sampling rng is
@@ -308,7 +304,7 @@ def train_model(cfg) -> Path:
             optimizer.zero_grad(set_to_none=True)
             autocast_context = (
                 torch.autocast(device_type="cuda", dtype=torch.bfloat16)
-                if scaler_enabled
+                if amp_enabled
                 else nullcontext()
             )
             with autocast_context:
@@ -316,20 +312,10 @@ def train_model(cfg) -> Path:
                 loss = identity_loss(player_logits, player_target) + rank_weight * rank_loss(
                     rank_logits, rank_target
                 )
-            if scaler is None:
-                loss.backward()
-                if grad_clip:
-                    nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
-                optimizer.step()
-            else:
-                scaler.scale(loss).backward()
-                if grad_clip:
-                    # Gradients are still scaled at this point, so the norm
-                    # would be meaningless without unscaling first.
-                    scaler.unscale_(optimizer)
-                    nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
-                scaler.step(optimizer)
-                scaler.update()
+            loss.backward()
+            if grad_clip:
+                nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+            optimizer.step()
             scheduler.step()
             step += 1
             if step == start_step + 1 or step % log_every == 0:
@@ -342,7 +328,7 @@ def train_model(cfg) -> Path:
                 )
             if val_loader is not None and val_every and step % val_every == 0:
                 val_loss, val_top1 = validate(
-                    model, val_loader, device, rank_weight=rank_weight, amp=scaler_enabled
+                    model, val_loader, device, rank_weight=rank_weight, amp=amp_enabled
                 )
                 log.info("validation step=%d loss=%.5f top1=%.4f", step, val_loss, val_top1)
                 validated_at = step
@@ -355,7 +341,6 @@ def train_model(cfg) -> Path:
                     step=step,
                     epoch=next_epoch,
                     optimizer=optimizer,
-                    scaler=scaler,
                     output=checkpoint_path,
                 )
                 log.info("periodic checkpoint written to %s", checkpoint_path)
@@ -368,7 +353,7 @@ def train_model(cfg) -> Path:
 
     if val_loader is not None and step != validated_at:
         val_loss, val_top1 = validate(
-            model, val_loader, device, rank_weight=rank_weight, amp=scaler_enabled
+            model, val_loader, device, rank_weight=rank_weight, amp=amp_enabled
         )
         log.info("validation step=%d loss=%.5f top1=%.4f (final)", step, val_loss, val_top1)
 
@@ -381,7 +366,6 @@ def train_model(cfg) -> Path:
         step=step,
         epoch=next_epoch,
         optimizer=optimizer,
-        scaler=scaler,
     )
     log.info("checkpoint written to %s after %d steps", output, step)
     return Path(output)
