@@ -35,6 +35,11 @@ train:
   warmup_steps: 500
   lr_schedule: cosine
   min_lr_factor: 0.05
+  # How many epochs the LR curve spans, when `resume` stitches a long run out of
+  # several short ones: the warmup and cosine are keyed on the global step, so
+  # each run continues the curve instead of restarting it. Set it to the total
+  # you intend to train for, not to `epochs`. null = this run is the whole plan.
+  schedule_epochs: null
   grad_clip: 1.0
   rank_loss_weight: 0.1
   amp: true

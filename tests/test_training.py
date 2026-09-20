@@ -268,3 +268,21 @@ def test_encoding_a_model_left_in_train_mode(cfg):
     np.testing.assert_allclose(encode_sgfs(model, sgfs, batch_size=2, **kwargs), reference)
     # And the caller's mode is left as it was found.
     assert model.training
+
+
+def test_resumed_run_continues_the_lr_curve(cfg):
+    """Stitching epochs with `resume` must not restart the warmup+cosine each time."""
+    # 5 train games at batch_size 2 -> 3 steps per epoch, so the plan is 12 steps.
+    cfg["train"]["schedule_epochs"] = 4
+    cfg["train"]["warmup_steps"] = 2
+    cfg["train"]["learning_rate"] = 4e-4
+
+    first = train_model(cfg)
+    cfg["train"]["resume"] = str(first)
+    cfg["train"]["checkpoint"] = str(first.parent / "resumed.pt")
+    logged = [m for m in _train_and_collect_logs(cfg) if m.startswith("epoch=")]
+
+    # The resumed run starts at global step 2: warmup is over and the cosine is
+    # at its start, rather than back at (0 + 1) / 2 of base.
+    assert "step=3 " in logged[0] and "lr=4.00e-04" in logged[0]
+    assert "step=4 " in logged[1] and "lr=3.91e-04" in logged[1]

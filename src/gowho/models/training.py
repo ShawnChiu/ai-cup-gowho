@@ -242,9 +242,16 @@ def train_model(cfg) -> Path:
     if max_steps is not None:
         total_steps = min(total_steps, max_steps)
     warmup_steps = cfg.dotted("train.warmup_steps", 0)
+    # The LR curve belongs to the whole training plan, not to one invocation.
+    # With train.resume stitching epochs together, a per-run cosine would decay
+    # to the floor and jump back to full rate at every restart -- warm restarts,
+    # not the single decay the config describes. schedule_epochs says how long
+    # the plan is; unset means this run is the whole of it.
+    schedule_epochs = cfg.dotted("train.schedule_epochs", None)
+    schedule_steps = len(loader) * schedule_epochs if schedule_epochs else total_steps
     log.info(
         "training started device=%s games=%d holdout=%d players=%d batch_size=%d epochs=%d"
-        " steps=%d warmup=%d",
+        " steps=%d schedule_steps=%d warmup=%d",
         device,
         len(dataset),
         len(val_rows),
@@ -252,6 +259,7 @@ def train_model(cfg) -> Path:
         batch_size,
         epochs,
         total_steps,
+        schedule_steps,
         warmup_steps,
     )
 
@@ -266,15 +274,17 @@ def train_model(cfg) -> Path:
             cfg.get_path("train.resume"), model, optimizer, cfg, len(loader)
         )
 
-    # Built after the resume and counting only this run's steps: `step` below
-    # carries on from the checkpoint so logs and checkpoint names stay ordered,
-    # but the warmup and cosine span the epochs asked for *now*.
+    # Built after the resume so it can offset by start_step: LambdaLR counts
+    # from 0 every run, but the curve is keyed on the global step, so a resumed
+    # run picks the decay up where the previous one left off instead of warming
+    # up again. Overshooting the plan floors at min_lr_factor rather than
+    # turning back up.
     scheduler = torch.optim.lr_scheduler.LambdaLR(
         optimizer,
         lambda completed: lr_factor(
-            completed,
+            start_step + completed,
             warmup=warmup_steps,
-            total=total_steps,
+            total=schedule_steps,
             schedule=cfg.dotted("train.lr_schedule", "cosine"),
             min_factor=cfg.dotted("train.min_lr_factor", 0.05),
         ),
