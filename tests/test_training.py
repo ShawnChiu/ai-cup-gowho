@@ -304,6 +304,23 @@ def test_resumed_run_continues_the_lr_curve(cfg):
     assert "step=4 " in logged[1] and "lr=3.91e-04" in logged[1]
 
 
+def test_resume_reapplies_the_configured_weight_decay(cfg):
+    """Only the LR used to be restored from the config; the rest came back from the checkpoint.
+
+    Raising weight_decay for the next leg of a stitched run then did nothing,
+    while the learning_rate next to it worked.
+    """
+    cfg["train"]["weight_decay"] = 1e-4
+    first = train_model(cfg)
+
+    cfg["train"]["weight_decay"] = 0.05
+    cfg["train"]["resume"] = str(first)
+    cfg["train"]["checkpoint"] = str(first.parent / "resumed.pt")
+    resumed = torch.load(train_model(cfg), map_location="cpu", weights_only=True)
+
+    assert resumed["optimizer"]["param_groups"][0]["weight_decay"] == pytest.approx(0.05)
+
+
 def test_resumed_run_does_not_replay_the_game_order(cfg, monkeypatch):
     """cli.py re-seeds torch per process, so the sampler needs its own epoch key.
 

@@ -39,6 +39,19 @@ def build_model(cfg, n_players: int) -> GoWhoModel:
     return GoWhoModel(n_players=n_players, **_model_kwargs(cfg))
 
 
+def _optimizer_kwargs(cfg) -> dict:
+    """The optimizer hyperparameters the config owns.
+
+    One place, because a resume has to re-apply *all* of them: the saved
+    param_groups carry the values the previous run was using, and a config
+    change between runs has to win over them.
+    """
+    return {
+        "lr": cfg.dotted("train.learning_rate", 3e-4),
+        "weight_decay": cfg.dotted("train.weight_decay", 1e-4),
+    }
+
+
 def _save_checkpoint(
     output: Path,
     model: GoWhoModel,
@@ -98,10 +111,13 @@ def _load_resume(
 
     if "optimizer" in checkpoint:
         optimizer.load_state_dict(checkpoint["optimizer"])
-        # The saved param_groups carry the decayed learning rate; LambdaLR would
-        # latch onto it as the base and scale the whole new run down from there.
+        # load_state_dict brings the whole saved param_groups back, so the
+        # config has to be re-applied over it: otherwise the decayed learning
+        # rate becomes LambdaLR's base and scales the new run down from there,
+        # and a weight_decay changed between runs is silently ignored.
         for group in optimizer.param_groups:
-            group["lr"] = group["initial_lr"] = cfg.dotted("train.learning_rate", 3e-4)
+            group.update(_optimizer_kwargs(cfg))
+            group["initial_lr"] = group["lr"]
     else:
         log.warning("resume: %s has no optimizer state, warm-starting the weights only", path)
 
@@ -287,11 +303,7 @@ def train_model(cfg) -> Path:
         warmup_steps,
     )
 
-    optimizer = torch.optim.AdamW(
-        model.parameters(),
-        lr=cfg.dotted("train.learning_rate", 3e-4),
-        weight_decay=cfg.dotted("train.weight_decay", 1e-4),
-    )
+    optimizer = torch.optim.AdamW(model.parameters(), **_optimizer_kwargs(cfg))
     start_step, start_epoch = 0, 0
     if cfg.dotted("train.resume", None):
         start_step, start_epoch = _load_resume(
