@@ -21,6 +21,7 @@ from gowho.models.training import (  # noqa: E402
 )
 from gowho.sgf import moves_to_sgf  # noqa: E402
 from gowho.utils.config import Config  # noqa: E402
+from gowho.utils.seed import seed_everything  # noqa: E402
 
 N_GAMES = 6
 N_MOVES = 40
@@ -301,3 +302,34 @@ def test_resumed_run_continues_the_lr_curve(cfg):
     # at its start, rather than back at (0 + 1) / 2 of base.
     assert "step=3 " in logged[0] and "lr=4.00e-04" in logged[0]
     assert "step=4 " in logged[1] and "lr=3.91e-04" in logged[1]
+
+
+def test_resumed_run_does_not_replay_the_game_order(cfg, monkeypatch):
+    """cli.py re-seeds torch per process, so the sampler needs its own epoch key.
+
+    Without one the resumed run draws the *same* permutation as the first run's
+    first epoch -- set_epoch only varies the ply sampling -- so stitching five
+    runs together would walk the games in one order five times over.
+    """
+    cfg["train"]["val_every_steps"] = 0  # keep the val dataset out of the recording
+    served: list[int] = []
+    original = GameDataset.__getitem__
+
+    def record(self, index):
+        served.append(index)
+        return original(self, index)
+
+    monkeypatch.setattr(GameDataset, "__getitem__", record)
+
+    seed_everything(0)  # what cli.py does at the start of every run
+    first = train_model(cfg)
+    run1 = list(served)
+
+    served.clear()
+    cfg["train"]["resume"] = str(first)
+    cfg["train"]["checkpoint"] = str(first.parent / "resumed.pt")
+    seed_everything(0)
+    train_model(cfg)
+
+    assert len(run1) == len(served) == 4
+    assert run1 != served

@@ -221,10 +221,18 @@ def train_model(cfg) -> Path:
     rows, val_rows = split_holdout(rows, cfg.dotted("train.val_games", 0) if val_every else 0, seed)
 
     dataset = GameDataset(store, rows, player_classes, spec=spec, seed=seed)
+    # The sampler gets its own generator, re-seeded per epoch in the loop below.
+    # Left to the global torch RNG it would draw the same permutation in every
+    # run, because cli.py re-seeds that RNG at each process start and nothing
+    # between there and here consumes a different amount -- so a run resumed
+    # with train.resume would replay the first run's game order exactly, while
+    # set_epoch quietly varied only the ply sampling.
+    shuffle_generator = torch.Generator()
     loader = DataLoader(
         dataset,
         batch_size=batch_size,
         shuffle=True,
+        generator=shuffle_generator,
         num_workers=cfg.dotted("train.num_workers", 0),
         pin_memory=device.type == "cuda",
         drop_last=False,
@@ -324,6 +332,9 @@ def train_model(cfg) -> Path:
     validated_at = -1
     for epoch in range(start_epoch, start_epoch + epochs):
         dataset.set_epoch(epoch)
+        # Keyed on the epoch, like the dataset's ply sampling: reproducible from
+        # one run to the next, and a different order every epoch.
+        shuffle_generator.manual_seed(seed + epoch)
         next_epoch = epoch + 1
         for frames, player_target, rank_target in loader:
             frames = frames.to(device, non_blocking=True)
