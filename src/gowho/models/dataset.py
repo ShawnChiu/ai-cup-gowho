@@ -19,11 +19,16 @@ class GameDataset(Dataset):
         *,
         spec: FeatureSpec | None = None,
         seed: int = 0,
+        augment: bool = True,
     ) -> None:
         self.store = store
         self.rows = np.asarray(rows, dtype=np.int64)
         self.spec = spec or FeatureSpec()
         self.seed = seed
+        # Off for validation: under features.orientation=random_d4 an augmented
+        # held-out set is scored on rotations that inference never sees, so its
+        # numbers match neither the training curve nor cnn-eval.
+        self.augment = augment
         self.epoch = 0
 
         # Pull the three columns we need out of pandas once. Touching
@@ -49,7 +54,7 @@ class GameDataset(Dataset):
             bool(self.me_is_black[index]),
             self.spec,
             rng,
-            augment=True,
+            augment=self.augment,
         )
         return (
             torch.from_numpy(planes),

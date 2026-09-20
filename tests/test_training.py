@@ -10,8 +10,9 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from gowho.data import RANKS, GameStore  # noqa: E402
+from gowho.models.dataset import GameDataset  # noqa: E402
 from gowho.models.inference import encode_sgfs, load_checkpoint  # noqa: E402
-from gowho.models.spec import FeatureSpec  # noqa: E402
+from gowho.models.spec import FeatureSpec, game_frames  # noqa: E402
 from gowho.models.training import lr_factor, split_holdout, train_model  # noqa: E402
 from gowho.sgf import moves_to_sgf  # noqa: E402
 from gowho.utils.config import Config  # noqa: E402
@@ -200,3 +201,23 @@ def test_training_reports_held_out_numbers(cfg):
 
     assert any("holdout=1 " in message for message in messages)
     assert any(message.startswith("validation step=") for message in messages)
+
+
+def test_held_out_dataset_is_not_augmented(store_dir):
+    """random_d4 on the held-out set would score it on rotations inference never sees."""
+    store = GameStore.open(store_dir)
+    rows = np.arange(N_GAMES)
+    classes = {0: 0, 1: 1}
+    spec = FeatureSpec(k_plies=4, opening_moves=8, opening_fraction=0.5, orientation="random_d4")
+    # sample_plies draws before the d4 transform does, so both datasets see the
+    # same plies and only the orientation can differ. Game 2 is the first whose
+    # draw is not the identity, which is what makes the second assert bite.
+    game = 2
+    rng = np.random.default_rng(game)
+    expected = game_frames(store.moves(game), True, spec, rng, augment=False)
+
+    plain = GameDataset(store, rows, classes, spec=spec, seed=0, augment=False)
+    augmented = GameDataset(store, rows, classes, spec=spec, seed=0, augment=True)
+
+    np.testing.assert_array_equal(plain[game][0].numpy(), expected)
+    assert not np.array_equal(augmented[game][0].numpy(), expected)

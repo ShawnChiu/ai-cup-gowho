@@ -223,7 +223,9 @@ def train_model(cfg) -> Path:
         # successive validations are comparable. Workers would be respawned on
         # every call -- 15 s each on Windows -- for work the main process does
         # in well under a second.
-        val_dataset = GameDataset(store, val_rows, player_classes, spec=spec, seed=seed)
+        val_dataset = GameDataset(
+            store, val_rows, player_classes, spec=spec, seed=seed, augment=False
+        )
         val_loader = DataLoader(
             val_dataset,
             batch_size=batch_size,
