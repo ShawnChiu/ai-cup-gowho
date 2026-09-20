@@ -13,7 +13,12 @@ from gowho.data import RANKS, GameStore  # noqa: E402
 from gowho.models.dataset import GameDataset  # noqa: E402
 from gowho.models.inference import encode_sgfs, load_checkpoint  # noqa: E402
 from gowho.models.spec import FeatureSpec, game_frames  # noqa: E402
-from gowho.models.training import lr_factor, split_holdout, train_model  # noqa: E402
+from gowho.models.training import (  # noqa: E402
+    LR_SCHEDULES,
+    lr_factor,
+    split_holdout,
+    train_model,
+)
 from gowho.sgf import moves_to_sgf  # noqa: E402
 from gowho.utils.config import Config  # noqa: E402
 
@@ -190,6 +195,16 @@ def test_lr_factor_warms_up_then_decays():
 
     flat = {**kwargs, "schedule": "none"}
     assert lr_factor(60, **flat) == pytest.approx(1.0)
+    # The warmup still applies; only the decay is off.
+    assert lr_factor(0, **flat) == pytest.approx(0.1)
+
+
+def test_an_unknown_lr_schedule_is_rejected():
+    """A typo must not silently turn an overnight run's decay off."""
+    assert LR_SCHEDULES == ("cosine", "none")
+
+    with pytest.raises(ValueError, match="train.lr_schedule"):
+        lr_factor(0, warmup=10, total=110, schedule="cosien")
 
 
 def _train_and_collect_logs(cfg) -> list[str]:

@@ -135,18 +135,34 @@ def split_holdout(rows: np.ndarray, n_val: int, seed: int) -> tuple[np.ndarray, 
     return rows[~holdout], rows[holdout]
 
 
+LR_SCHEDULES = ("cosine", "none")
+
+
 def lr_factor(
     step: int, *, warmup: int, total: int, schedule: str = "cosine", min_factor: float = 0.05
 ) -> float:
     """Learning-rate multiplier for a 0-based optimizer step.
 
-    Linear warmup, then a cosine decay to ``min_factor`` of the base rate over
-    the remaining steps. ArcFace at scale=32 diverges in the first few hundred
-    steps without the warmup.
+    Always a linear warmup first: ArcFace at scale=32 diverges in the first few
+    hundred steps without it. After that, ``schedule`` picks the shape:
+
+    ``cosine``
+        Decay to ``min_factor`` of the base rate over ``total`` steps. Needs the
+        length of the whole run up front.
+    ``none``
+        Hold the base rate. For a run whose length is not settled yet -- keep
+        extending it, then anneal with one short low-``learning_rate`` run at the
+        end rather than letting it stop at full rate.
+
+    An unknown name raises rather than quietly holding the base rate: a typo in
+    ``train.lr_schedule`` would otherwise turn a whole overnight run's decay off
+    with nothing in the log to show for it.
     """
+    if schedule not in LR_SCHEDULES:
+        raise ValueError(f"train.lr_schedule must be one of {LR_SCHEDULES}, got {schedule!r}")
     if warmup and step < warmup:
         return (step + 1) / warmup
-    if schedule != "cosine" or total <= warmup:
+    if schedule == "none" or total <= warmup:
         return 1.0
     progress = min(1.0, (step - warmup) / max(1, total - warmup))
     return min_factor + (1.0 - min_factor) * 0.5 * (1.0 + math.cos(math.pi * progress))

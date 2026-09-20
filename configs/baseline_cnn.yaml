@@ -33,6 +33,11 @@ train:
   # at full LR, hence the linear warmup; after it the rate decays on a cosine
   # down to min_lr_factor x learning_rate over the remaining steps.
   warmup_steps: 500
+  # cosine -- warmup, then decay to min_lr_factor over the planned length. Needs
+  #           that length up front (see schedule_epochs below).
+  # none   -- warmup, then hold the base rate. For a run whose total length is
+  #           not decided yet; anneal it with one short low-learning_rate run
+  #           when you do decide to stop, or the model never gets its decay.
   lr_schedule: cosine
   min_lr_factor: 0.05
   # How many epochs the LR curve spans, when `resume` stitches a long run out of
