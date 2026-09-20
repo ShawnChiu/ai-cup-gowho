@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from gowho.evaluate import RANDOM_TOP5, top_k_accuracy, top_k_table
+from gowho.evaluate import RANDOM_TOP5, accuracy_by_group, top_k_accuracy, top_k_table
 
 
 def test_perfect_and_hopeless_scores():
@@ -77,3 +77,49 @@ def test_questions_without_colour_columns_default_to_black(tmp_path):
     assert list(meta["question_id"]) == ["q0"]
     assert sgfs == [["(;B[aa])", "(;B[bb])"]]
     assert colors == [["B", "B"]]
+
+
+def test_random_baseline_follows_the_candidate_pool():
+    candidates = np.array([f"p{i}" for i in range(400)])
+    full = top_k_accuracy(np.zeros((1, 400)), candidates, np.array(["p0"]))
+    assert full.random_topk == RANDOM_TOP5
+    assert "random Top-5 = 1.25%" in str(full)
+
+    small = top_k_accuracy(np.zeros((1, 20)), candidates[:20], np.array(["p0"]))
+    assert small.random_topk == pytest.approx(0.25)
+    assert "random Top-5 = 25.00%" in str(small)
+
+
+def test_accuracy_by_group_reports_the_group_baseline_not_the_protocol_one():
+    candidates = np.array([f"d{i}" for i in range(4)] + [f"b{i}" for i in range(6)])
+    groups = np.array(["D"] * 4 + ["B"] * 6)
+    scores = np.zeros((2, 10))
+    results = accuracy_by_group(
+        scores, candidates, np.array(["d0", "b0"]), groups, np.array(["D", "B"])
+    )
+
+    # 4 candidates cannot support a Top-5, so the cutoff drops and says so
+    assert results["D"].k == 4 and results["D"].n_candidates == 4
+    assert results["D"].top5 == 1.0  # every candidate is returned, by construction
+    assert "Top-4 100.00%" in str(results["D"])
+    assert "random Top-4 = 100.00%" in str(results["D"])
+
+    assert results["B"].k == 5 and results["B"].n_candidates == 6
+    assert results["B"].random_topk == pytest.approx(5 / 6)
+
+
+def test_accuracy_by_group_restricts_candidates_and_questions():
+    candidates = np.array(["d0", "d1", "b0"])
+    scores = np.array([[0.1, 0.9, 0.0], [0.0, 0.1, 0.9]])
+    truth = np.array(["d1", "b0"])
+    results = accuracy_by_group(
+        scores,
+        candidates,
+        truth,
+        np.array(["D", "D", "B"]),
+        np.array(["D", "B"]),
+    )
+
+    assert set(results) == {"D", "B"}
+    assert results["D"].top1 == 1.0
+    assert results["B"].top1 == 1.0
