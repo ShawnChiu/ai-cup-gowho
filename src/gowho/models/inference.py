@@ -57,6 +57,10 @@ def encode_sgfs(
     not depend on how the games were batched or on how many calls came before:
     two evaluation runs compare like with like. ``samples`` averages several
     ply draws per game, trading time for a less noisy embedding.
+
+    The model is put in eval mode: with BatchNorm in training mode the
+    embeddings would depend on the batch, which is exactly what this promises
+    they do not.
     """
     frames = []
     for i, sgf in enumerate(sgfs):
@@ -69,10 +73,15 @@ def encode_sgfs(
     if not frames:
         return np.zeros((0, model.encoder.embedding_dim), dtype=np.float32)
 
+    was_training = model.training
+    model.eval()
     outputs = []
-    for start in range(0, len(frames), batch_size):
-        batch = torch.from_numpy(np.stack(frames[start : start + batch_size])).to(device)
-        outputs.append(model.encode(batch).cpu().numpy())
+    try:
+        for start in range(0, len(frames), batch_size):
+            batch = torch.from_numpy(np.stack(frames[start : start + batch_size])).to(device)
+            outputs.append(model.encode(batch).cpu().numpy())
+    finally:
+        model.train(was_training)
     embeddings = np.concatenate(outputs, axis=0)
     if samples > 1:
         embeddings = embeddings.reshape(len(sgfs), samples, -1).mean(axis=1)

@@ -246,3 +246,16 @@ def test_training_needs_no_checkpoint_dir_without_periodic_checkpoints(cfg):
     del cfg["train"]["checkpoint_dir"]
 
     assert train_model(cfg).exists()
+
+
+def test_encoding_a_model_left_in_train_mode(cfg):
+    """train_model hands back a model in train mode; BatchNorm would then batch-couple."""
+    model, spec = load_checkpoint(train_model(cfg), torch.device("cpu"))
+    sgfs = [moves_to_sgf(_moves(g)) for g in range(3)]
+    kwargs = {"spec": spec, "device": torch.device("cpu")}
+
+    reference = encode_sgfs(model, sgfs, batch_size=2, **kwargs)
+    model.train()
+    np.testing.assert_allclose(encode_sgfs(model, sgfs, batch_size=2, **kwargs), reference)
+    # And the caller's mode is left as it was found.
+    assert model.training
