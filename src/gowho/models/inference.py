@@ -29,6 +29,21 @@ def load_checkpoint(path: str | Path, device: torch.device) -> tuple[GoWhoModel,
     return model, spec
 
 
+def _is_black(color) -> bool:
+    """Whether ``color`` is the black seat; anything but B/W is an error.
+
+    The question file's layout is still unconfirmed, so a colour is as likely
+    to arrive as "b" or "Black" as it is as "B". Treating those as white would
+    encode the game from the opponent's seat -- swapped planes, the opponent's
+    plies -- and the only symptom would be a near-random Top-5, so this refuses
+    to guess.
+    """
+    normalized = str(color).strip().upper()
+    if normalized not in ("B", "W"):
+        raise ValueError(f"unexpected player colour {color!r}, expected 'B' or 'W'")
+    return normalized == "B"
+
+
 def _game_seed(sgf: str, seed: int) -> int:
     """A seed that depends only on the game itself, not on where it was called from."""
     digest = hashlib.blake2b(sgf.encode("utf-8"), digest_size=8).digest()
@@ -51,7 +66,7 @@ def encode_sgfs(
 
     ``colors`` is the seat the player held in each game; ``None`` means black
     throughout, which is what the competition's candidate pool and questions
-    are.
+    are. Colours are read strictly -- see ``_is_black``.
 
     Every game is seeded from its own contents, so which plies get sampled does
     not depend on how the games were batched or on how many calls came before:
@@ -78,7 +93,7 @@ def encode_sgfs(
     try:
         for i, sgf in enumerate(sgfs):
             moves = parse_moves(sgf)
-            me_is_black = colors is None or colors[i] == "B"
+            me_is_black = True if colors is None else _is_black(colors[i])
             rng = np.random.default_rng(_game_seed(sgf, seed))
             for _ in range(samples):
                 batch.append(game_frames(moves, me_is_black, spec, rng, augment=False))

@@ -342,6 +342,25 @@ def test_resume_reapplies_the_configured_weight_decay(cfg):
     assert resumed["optimizer"]["param_groups"][0]["weight_decay"] == pytest.approx(0.05)
 
 
+def test_an_unexpected_colour_is_rejected(cfg):
+    """Anything but B/W used to mean white, i.e. the game encoded from the opponent's seat.
+
+    The question file's layout is unconfirmed, so "b" or "Black" is a live
+    possibility, and the only symptom would have been a bad Top-5.
+    """
+    model, spec = load_checkpoint(train_model(cfg), torch.device("cpu"))
+    sgfs = [moves_to_sgf(_moves(g)) for g in range(2)]
+    kwargs = {"spec": spec, "device": torch.device("cpu")}
+
+    with pytest.raises(ValueError, match="unexpected player colour"):
+        encode_sgfs(model, sgfs, colors=["B", "Black"], **kwargs)
+    # Case and stray whitespace are still read rather than refused.
+    np.testing.assert_allclose(
+        encode_sgfs(model, sgfs, colors=["b", " w "], **kwargs),
+        encode_sgfs(model, sgfs, colors=["B", "W"], **kwargs),
+    )
+
+
 def test_resumed_run_does_not_replay_the_game_order(cfg, monkeypatch):
     """cli.py re-seeds torch per process, so the sampler needs its own epoch key.
 
