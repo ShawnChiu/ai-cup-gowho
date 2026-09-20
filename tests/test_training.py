@@ -183,8 +183,7 @@ def test_lr_factor_warms_up_then_decays():
     assert lr_factor(60, **flat) == pytest.approx(1.0)
 
 
-def test_training_reports_held_out_numbers(cfg):
-    """The validation path has to actually run, not be silently skipped."""
+def _train_and_collect_logs(cfg) -> list[str]:
     messages: list[str] = []
 
     class _Collect(logging.Handler):
@@ -198,6 +197,12 @@ def test_training_reports_held_out_numbers(cfg):
         train_model(cfg)
     finally:
         log.handlers.clear()
+    return messages
+
+
+def test_training_reports_held_out_numbers(cfg):
+    """The validation path has to actually run, not be silently skipped."""
+    messages = _train_and_collect_logs(cfg)
 
     assert any("holdout=1 " in message for message in messages)
     assert any(message.startswith("validation step=") for message in messages)
@@ -221,3 +226,16 @@ def test_held_out_dataset_is_not_augmented(store_dir):
 
     np.testing.assert_array_equal(plain[game][0].numpy(), expected)
     assert not np.array_equal(augmented[game][0].numpy(), expected)
+
+
+def test_logged_lr_is_the_one_the_step_used(cfg):
+    """The warmup curve is the ArcFace divergence check, so it must not be off by one."""
+    cfg["train"]["warmup_steps"] = 4
+    cfg["train"]["learning_rate"] = 4e-4
+
+    messages = _train_and_collect_logs(cfg)
+    logged = [m for m in messages if m.startswith("epoch=")]
+
+    # lr_factor is (step + 1) / warmup on a 0-based step: 1/4 then 2/4 of base.
+    assert "step=1 " in logged[0] and "lr=1.00e-04" in logged[0]
+    assert "step=2 " in logged[1] and "lr=2.00e-04" in logged[1]

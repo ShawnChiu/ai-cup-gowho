@@ -318,6 +318,9 @@ def train_model(cfg) -> Path:
             if grad_clip:
                 nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
             optimizer.step()
+            # Read before stepping the scheduler: afterwards get_last_lr is the
+            # rate for the *next* step, not the one that produced this loss.
+            current_lr = scheduler.get_last_lr()[0]
             scheduler.step()
             step += 1
             if step == start_step + 1 or step % log_every == 0:
@@ -326,7 +329,7 @@ def train_model(cfg) -> Path:
                     epoch + 1,
                     step,
                     loss.item(),
-                    scheduler.get_last_lr()[0],
+                    current_lr,
                 )
             if val_loader is not None and val_every and step % val_every == 0:
                 val_loss, val_top1 = validate(
