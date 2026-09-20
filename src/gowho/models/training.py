@@ -285,7 +285,7 @@ def train_model(cfg) -> Path:
     grad_clip = cfg.dotted("train.grad_clip", 0.0)
     log_every = cfg.dotted("train.log_every", 20)
     checkpoint_every = cfg.dotted("train.checkpoint_every_steps", 0)
-    checkpoint_dir = cfg.get_path("train.checkpoint_dir")
+    checkpoint_dir = cfg.get_path("train.checkpoint_dir") if checkpoint_every else None
     # bf16 has fp32's exponent range, so gradients do not underflow and a
     # GradScaler has nothing to do: its scale would only climb until it
     # overflowed and cost an unscale_ sync every step on the way there.

@@ -239,3 +239,10 @@ def test_logged_lr_is_the_one_the_step_used(cfg):
     # lr_factor is (step + 1) / warmup on a 0-based step: 1/4 then 2/4 of base.
     assert "step=1 " in logged[0] and "lr=1.00e-04" in logged[0]
     assert "step=2 " in logged[1] and "lr=2.00e-04" in logged[1]
+
+
+def test_training_needs_no_checkpoint_dir_without_periodic_checkpoints(cfg):
+    """Every other optional train.* key has a default; this one used to raise."""
+    del cfg["train"]["checkpoint_dir"]
+
+    assert train_model(cfg).exists()
