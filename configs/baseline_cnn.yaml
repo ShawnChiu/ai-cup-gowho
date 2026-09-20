@@ -22,6 +22,12 @@ train:
   epochs: 1
   # How many more steps this invocation runs, not where the step counter stops:
   # on a resume the counter carries on from the checkpoint.
+  #
+  # Stitch a long run out of whole epochs, not out of step counts: breaking
+  # mid-epoch records the *next* epoch in the checkpoint, and the rest of the
+  # interrupted pass is never made up. Exact mid-epoch resume would mean saving
+  # the sampler's position too, and at roughly an hour per epoch here it is not
+  # worth it -- leave this null and set `epochs` instead.
   max_steps: null
   # Continue a previous run: --set train.resume=runs/CNN_test1/final.pt. The
   # weights, AdamW moments and step/epoch counters come back; the LR schedule

@@ -109,6 +109,12 @@ VRAM:      約 5–6 GB（8 GB 顯卡放得下）
   之後 cosine 衰減到 `min_lr_factor` 倍，步數上限由 `epochs x len(loader)` 與 `max_steps` 取小
 - 用 `resume` 把多個 epoch 拼成一次長跑時要設 `schedule_epochs`（整個計畫的 epoch 數）。
   排程吃的是全域 step，沒設的話每個 run 都會重跑一次 warmup 並重新衰減，變成 warm restarts
+- 拼長跑要用整個 epoch，不要用 `max_steps` 切：在 epoch 中間停下時 checkpoint 記的已經是
+  下一個 epoch，被中斷那一輪剩下的 batch 不會補跑。訓練集 573,404 盤、batch 24，
+  約 23,850 步/epoch = 18.3M 盤面，對上 18M 盤面/小時 ≈ **1 小時一個 epoch**，
+  這個顆粒度不需要精確的 mid-epoch 續訓（那得連 sampler 位置一起存）
+- 總長度還沒決定時改用 `lr_schedule: none`（warmup 後維持 base LR），
+  決定收尾時再跑一次短的低 `learning_rate` run 做 anneal。不 anneal 就收，最終品質會差
 - 梯度裁剪 `grad_clip: 1.0`。AMP 用 bf16，指數範圍等同 fp32，不需要 GradScaler
 - 每 500 步在 1024 盤**訓練玩家的保留棋譜**上算 loss 與 top-1。
   這量的是有沒有背棋譜，不是能不能泛化到沒看過的玩家 —— 後者只有 `cnn-eval` 能回答
