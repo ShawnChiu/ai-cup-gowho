@@ -130,6 +130,15 @@ def test_encoding_does_not_depend_on_batching(cfg):
     # Loose: CPU conv kernels block differently at different batch sizes.
     np.testing.assert_allclose(together, alone, atol=1e-4)
 
+    # samples=3 with batch_size=2 straddles batch boundaries, so a game's draws
+    # land in different batches -- they still have to average back per game.
+    averaged = encode_sgfs(model, sgfs, batch_size=2, samples=3, **kwargs)
+    alone_averaged = np.concatenate(
+        [encode_sgfs(model, [sgf], samples=3, **kwargs) for sgf in sgfs]
+    )
+    assert averaged.shape == (3, 16)
+    np.testing.assert_allclose(averaged, alone_averaged, atol=1e-4)
+
 
 def test_resume_continues_the_counters_and_the_optimizer(cfg):
     first = train_model(cfg)

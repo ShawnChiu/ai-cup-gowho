@@ -62,26 +62,36 @@ def encode_sgfs(
     embeddings would depend on the batch, which is exactly what this promises
     they do not.
     """
-    frames = []
-    for i, sgf in enumerate(sgfs):
-        moves = parse_moves(sgf)
-        me_is_black = colors is None or colors[i] == "B"
-        rng = np.random.default_rng(_game_seed(sgf, seed))
-        for _ in range(samples):
-            frames.append(game_frames(moves, me_is_black, spec, rng, augment=False))
-
-    if not frames:
-        return np.zeros((0, model.encoder.embedding_dim), dtype=np.float32)
-
     was_training = model.training
     model.eval()
+    # Frames are built a batch at a time, not all up front: one frame is
+    # k_plies x 24 x 19 x 19 floats, so a 100-game gallery at ply_samples=8
+    # would otherwise sit at ~890 MB of host RAM no matter what batch_size is.
     outputs = []
+    batch: list[np.ndarray] = []
+
+    def flush() -> None:
+        stacked = torch.from_numpy(np.stack(batch)).to(device)
+        outputs.append(model.encode(stacked).cpu().numpy())
+        batch.clear()
+
     try:
-        for start in range(0, len(frames), batch_size):
-            batch = torch.from_numpy(np.stack(frames[start : start + batch_size])).to(device)
-            outputs.append(model.encode(batch).cpu().numpy())
+        for i, sgf in enumerate(sgfs):
+            moves = parse_moves(sgf)
+            me_is_black = colors is None or colors[i] == "B"
+            rng = np.random.default_rng(_game_seed(sgf, seed))
+            for _ in range(samples):
+                batch.append(game_frames(moves, me_is_black, spec, rng, augment=False))
+                if len(batch) == batch_size:
+                    flush()
+        if batch:
+            flush()
     finally:
         model.train(was_training)
+
+    if not outputs:
+        return np.zeros((0, model.encoder.embedding_dim), dtype=np.float32)
+
     embeddings = np.concatenate(outputs, axis=0)
     if samples > 1:
         embeddings = embeddings.reshape(len(sgfs), samples, -1).mean(axis=1)
