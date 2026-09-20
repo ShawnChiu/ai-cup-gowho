@@ -107,7 +107,9 @@ VRAM:      約 5–6 GB（8 GB 顯卡放得下）
 **訓練迴圈的長跑配備**（第一版從簡，過夜跑之前補上）：
 - LR 先線性 warmup 500 步（ArcFace scale=32 在全速 LR 下初期容易發散），
   之後 cosine 衰減到 `min_lr_factor` 倍，步數上限由 `epochs x len(loader)` 與 `max_steps` 取小
-- 梯度裁剪 `grad_clip: 1.0`；開 AMP 時先 `unscale_` 再裁
+- 用 `resume` 把多個 epoch 拼成一次長跑時要設 `schedule_epochs`（整個計畫的 epoch 數）。
+  排程吃的是全域 step，沒設的話每個 run 都會重跑一次 warmup 並重新衰減，變成 warm restarts
+- 梯度裁剪 `grad_clip: 1.0`。AMP 用 bf16，指數範圍等同 fp32，不需要 GradScaler
 - 每 500 步在 1024 盤**訓練玩家的保留棋譜**上算 loss 與 top-1。
   這量的是有沒有背棋譜，不是能不能泛化到沒看過的玩家 —— 後者只有 `cnn-eval` 能回答
 
