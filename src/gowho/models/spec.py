@@ -13,7 +13,7 @@ from dataclasses import asdict, dataclass
 
 import numpy as np
 
-from ..features import canonical_transform, game_planes, sample_plies
+from ..features import N_HISTORY, canonical_transform, game_planes, sample_plies
 
 
 @dataclass(frozen=True)
@@ -30,10 +30,17 @@ class FeatureSpec:
             opening_moves=cfg.dotted("features.opening_moves", 60),
             opening_fraction=cfg.dotted("features.opening_fraction", 0.5),
             orientation=cfg.dotted("features.orientation", "none"),
+            real_move_positions=cfg.dotted("features.real_move_positions", False),
+            history_planes=cfg.dotted("features.history_planes", N_HISTORY),
         )
 
     def as_dict(self) -> dict:
         return asdict(self)
+
+    @classmethod
+    def from_dict(cls, values: dict) -> FeatureSpec:
+        """Load old checkpoints whose feature dict predates optional fields."""
+        return cls(**{**asdict(cls()), **values})
 
 
 def game_frames(

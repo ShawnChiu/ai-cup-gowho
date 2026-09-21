@@ -43,6 +43,14 @@ C_IS_BLACK = C_PLY + 1
 C_PLAYED = C_IS_BLACK + 1
 NUM_CHANNELS = C_PLAYED + 1
 
+
+def num_channels(history_planes: int = N_HISTORY) -> int:
+    """Return the input channel count for a chosen history length."""
+    if history_planes < 0:
+        raise ValueError("history_planes must be non-negative")
+    return C_HISTORY + history_planes + 6
+
+
 #: Moves past this are treated as "late game" when normalising the ply plane.
 PLY_SCALE = 400.0
 
@@ -96,10 +104,16 @@ def canonical_transform(moves: np.ndarray, n_probe: int = 3) -> int:
 
 
 @njit(cache=True)
-def _fill_planes(boards, kos, plies, moves, me, out):
+def _fill_planes(boards, kos, plies, moves, me, out, history_planes):
     """Write ``(P, NUM_CHANNELS, 361)`` planes for one game's snapshots."""
     them = 3 - me
     n_snap = boards.shape[0]
+    c_legal = C_HISTORY + history_planes
+    c_ko = c_legal + 1
+    c_ones = c_ko + 1
+    c_ply = c_ones + 1
+    c_is_black = c_ply + 1
+    c_played = c_is_black + 1
 
     for i in range(n_snap):
         board = boards[i]
@@ -130,24 +144,24 @@ def _fill_planes(boards, kos, plies, moves, me, out):
             else:
                 out[i, C_EMPTY, p] = 1.0
 
-            out[i, C_LEGAL, p] = 1.0 if legal[p] == 1 else 0.0
-            out[i, C_ONES, p] = 1.0
-            out[i, C_PLY, p] = t / PLY_SCALE
+            out[i, c_legal, p] = 1.0 if legal[p] == 1 else 0.0
+            out[i, c_ones, p] = 1.0
+            out[i, c_ply, p] = t / PLY_SCALE
 
         if kos[i] >= 0:
-            out[i, C_KO, kos[i]] = 1.0
+            out[i, c_ko, kos[i]] = 1.0
 
-        for h in range(N_HISTORY):
+        for h in range(history_planes):
             prev = t - 1 - h
             if prev >= 0:
                 out[i, C_HISTORY + h, moves[prev]] = 1.0
 
         if me == 1:
             for p in range(NUM_POINTS):
-                out[i, C_IS_BLACK, p] = 1.0
+                out[i, c_is_black, p] = 1.0
 
         # The move this player actually chose here: the identity signal itself.
-        out[i, C_PLAYED, moves[t]] = 1.0
+        out[i, c_played, moves[t]] = 1.0
 
 
 def game_planes(
@@ -156,6 +170,7 @@ def game_planes(
     me_is_black: bool,
     *,
     transform: int = 0,
+    history_planes: int = N_HISTORY,
 ) -> np.ndarray:
     """Build input planes for one game at the given plies.
 
@@ -181,9 +196,10 @@ def game_planes(
         raise ValueError("ply index past the end of the game")
 
     boards, kos = snapshots(moves, plies)
-    out = np.zeros((len(plies), NUM_CHANNELS, NUM_POINTS), dtype=np.float32)
-    _fill_planes(boards, kos, plies, moves, me, out)
-    return out.reshape(len(plies), NUM_CHANNELS, BOARD_SIZE, BOARD_SIZE)
+    channels = num_channels(history_planes)
+    out = np.zeros((len(plies), channels, NUM_POINTS), dtype=np.float32)
+    _fill_planes(boards, kos, plies, moves, me, out, history_planes)
+    return out.reshape(len(plies), channels, BOARD_SIZE, BOARD_SIZE)
 
 
 def sample_plies(

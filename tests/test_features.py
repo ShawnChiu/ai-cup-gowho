@@ -26,6 +26,16 @@ def test_plane_shape_and_channel_meanings():
     assert x[:, F.C_ONES].min() == 1
 
 
+def test_history_channel_count_is_configurable():
+    moves = simple_game()
+    plies = np.array([10], np.int32)
+
+    x = F.game_planes(moves, plies, me_is_black=True, history_planes=8)
+
+    assert x.shape == (1, F.num_channels(8), 19, 19)
+    assert x[0, F.C_HISTORY : F.C_HISTORY + 8].sum() == 8
+
+
 def test_white_perspective_swaps_me_and_them():
     moves = simple_game()
     black = F.game_planes(moves, np.array([10], np.int32), me_is_black=True)

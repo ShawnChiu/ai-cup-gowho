@@ -12,6 +12,7 @@ from torch import nn
 from torch.utils.data import DataLoader
 
 from ..data import GameStore
+from ..features import num_channels
 from ..splits import load_splits
 from ..utils.device import resolve_device
 from ..utils.logging import get_logger
@@ -22,6 +23,7 @@ from .spec import FeatureSpec
 
 def _model_kwargs(cfg) -> dict:
     return {
+        "in_channels": num_channels(cfg.dotted("features.history_planes", 4)),
         "embedding_dim": cfg.dotted("model.embedding_dim", 256),
         "cnn_channels": cfg.dotted("model.cnn_channels", 128),
         "cnn_blocks": cfg.dotted("model.cnn_blocks", 8),
