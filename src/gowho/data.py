@@ -12,6 +12,9 @@ black with no passes, so ply ``t`` belongs to black iff ``t`` is even.
 
 The whole store is ~455 MB, small enough to rsync to the training box instead of
 copying the raw CSVs to both machines.
+
+A :class:`GameStore` is a read-only view and pickles as its root path alone, so
+every DataLoader worker opens its own memmap instead of being handed a copy.
 """
 
 from __future__ import annotations
@@ -54,6 +57,17 @@ class GameStore:
         if offsets[-1] != moves.size:
             raise ValueError(f"offsets end at {offsets[-1]} but moves hold {moves.size}")
         return cls(root=root, meta=meta, offsets=offsets, _moves=moves)
+
+    def __reduce__(self):
+        """Pickle as a recipe to re-open, not as 500 MB of bytes.
+
+        Windows spawns DataLoader workers, so the dataset travels to them
+        through a pipe: the default pickle ships the 444 MB memmap (numpy
+        serialises the data, not the mapping) plus the 73 MB meta frame to
+        every worker, and several concurrent writes that size fail the pipe
+        with EINVAL. Re-opening the store in the worker costs 0.14 s.
+        """
+        return (GameStore.open, (self.root,))
 
     def __len__(self) -> int:
         return len(self.meta)

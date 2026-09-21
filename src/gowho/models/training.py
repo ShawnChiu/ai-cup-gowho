@@ -1,0 +1,430 @@
+"""Training loop for the W3 model."""
+
+from __future__ import annotations
+
+import math
+from contextlib import nullcontext
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch import nn
+from torch.utils.data import DataLoader
+
+from ..data import GameStore
+from ..splits import load_splits
+from ..utils.device import resolve_device
+from ..utils.logging import get_logger
+from .dataset import GameDataset
+from .model import GoWhoModel
+from .spec import FeatureSpec
+
+
+def _model_kwargs(cfg) -> dict:
+    return {
+        "embedding_dim": cfg.dotted("model.embedding_dim", 256),
+        "cnn_channels": cfg.dotted("model.cnn_channels", 128),
+        "cnn_blocks": cfg.dotted("model.cnn_blocks", 8),
+        "transformer_layers": cfg.dotted("model.transformer_layers", 4),
+        "transformer_heads": cfg.dotted("model.transformer_heads", 8),
+        "transformer_ffn": cfg.dotted("model.transformer_ffn", 1024),
+        "max_plies": cfg.dotted("features.k_plies", 32),
+        "dropout": cfg.dotted("model.dropout", 0.1),
+        "arcface_scale": cfg.dotted("model.arcface_scale", 32.0),
+        "arcface_margin": cfg.dotted("model.arcface_margin", 0.2),
+    }
+
+
+def build_model(cfg, n_players: int) -> GoWhoModel:
+    return GoWhoModel(n_players=n_players, **_model_kwargs(cfg))
+
+
+def _optimizer_kwargs(cfg) -> dict:
+    """The optimizer hyperparameters the config owns.
+
+    One place, because a resume has to re-apply *all* of them: the saved
+    param_groups carry the values the previous run was using, and a config
+    change between runs has to win over them.
+    """
+    return {
+        "lr": cfg.dotted("train.learning_rate", 3e-4),
+        "weight_decay": cfg.dotted("train.weight_decay", 1e-4),
+    }
+
+
+def _save_checkpoint(
+    output: Path,
+    model: GoWhoModel,
+    cfg,
+    train_player_indices: np.ndarray,
+    step: int,
+    epoch: int = 0,
+    optimizer=None,
+) -> None:
+    output.parent.mkdir(parents=True, exist_ok=True)
+    state = {
+        "model": model.state_dict(),
+        "model_kwargs": _model_kwargs(cfg),
+        "features": FeatureSpec.from_config(cfg).as_dict(),
+        # A tensor, not the numpy array: it keeps the checkpoint loadable
+        # with weights_only=True.
+        "player_indices": torch.as_tensor(train_player_indices),
+        "step": step,
+        # Where the *next* run should start counting epochs, so a resumed run
+        # draws different plies instead of replaying epoch 0's sampling.
+        "epoch": epoch,
+    }
+    # Roughly triples the file (AdamW carries two moments per parameter), and
+    # it is what makes `train.resume` a real continuation rather than a warm
+    # start from the weights alone.
+    if optimizer is not None:
+        state["optimizer"] = optimizer.state_dict()
+    torch.save(state, output)
+
+
+def _load_resume(
+    path: Path, model: GoWhoModel, optimizer, cfg, steps_per_epoch: int
+) -> tuple[int, int]:
+    """Restore a previous run into ``model``/``optimizer``; return (step, epoch).
+
+    Checkpoints written before optimizer state was saved still load: the
+    weights come back and only the AdamW moments restart, which is a warm
+    start rather than an exact continuation. Either way the learning-rate
+    curve is keyed on the returned global step, so the resumed run carries on
+    down the same decay instead of warming up again.
+    """
+    log = get_logger()
+    checkpoint = torch.load(path, map_location="cpu", weights_only=True)
+
+    saved_kwargs = checkpoint.get("model_kwargs", {})
+    changed = {
+        key: (value, saved_kwargs[key])
+        for key, value in _model_kwargs(cfg).items()
+        if key in saved_kwargs and saved_kwargs[key] != value
+    }
+    if changed:
+        # load_state_dict below would fail on a shape mismatch anyway; say why.
+        log.warning(
+            "resume: config disagrees with the checkpoint (config, checkpoint): %s", changed
+        )
+    model.load_state_dict(checkpoint["model"])
+
+    if "optimizer" in checkpoint:
+        optimizer.load_state_dict(checkpoint["optimizer"])
+        # load_state_dict brings the whole saved param_groups back, so the
+        # config has to be re-applied over it: otherwise the decayed learning
+        # rate becomes LambdaLR's base and scales the new run down from there,
+        # and a weight_decay changed between runs is silently ignored.
+        for group in optimizer.param_groups:
+            group.update(_optimizer_kwargs(cfg))
+            group["initial_lr"] = group["lr"]
+    else:
+        log.warning("resume: %s has no optimizer state, warm-starting the weights only", path)
+
+    step = int(checkpoint.get("step", 0))
+    # Checkpoints from before this field existed get an epoch inferred from the
+    # step count; without it the resumed run would set_epoch(0) and replay the
+    # first epoch's ply draws move for move. Rounded *up*: any progress into an
+    # epoch means the next run should move past it, and steps-per-epoch shifts
+    # slightly with the holdout size, so the division rarely comes out exact.
+    epoch = int(checkpoint.get("epoch", math.ceil(step / max(1, steps_per_epoch))))
+    log.info("resumed from %s at step=%d epoch=%d", path, step, epoch)
+    return step, epoch
+
+
+def split_holdout(rows: np.ndarray, n_val: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
+    """Carve a fixed slice of games out of the train rows for validation.
+
+    The held-out games belong to *training* players on purpose: the ArcFace head
+    only has classes for those, and what this measures is whether the model is
+    memorising games instead of habits. Generalising to unseen players is a
+    different question, and `cnn-eval` on the val split is what answers it.
+
+    Never takes more than a fifth of the data, however large ``n_val`` is.
+    """
+    n_val = min(int(n_val), len(rows) // 5)
+    if n_val <= 0:
+        return rows, np.empty(0, dtype=rows.dtype)
+    picked = np.random.default_rng(seed).choice(len(rows), size=n_val, replace=False)
+    holdout = np.zeros(len(rows), dtype=bool)
+    holdout[picked] = True
+    return rows[~holdout], rows[holdout]
+
+
+LR_SCHEDULES = ("cosine", "none")
+
+
+def lr_factor(
+    step: int, *, warmup: int, total: int, schedule: str = "cosine", min_factor: float = 0.05
+) -> float:
+    """Learning-rate multiplier for a 0-based optimizer step.
+
+    Always a linear warmup first: ArcFace at scale=32 diverges in the first few
+    hundred steps without it. After that, ``schedule`` picks the shape:
+
+    ``cosine``
+        Decay to ``min_factor`` of the base rate over ``total`` steps. Needs the
+        length of the whole run up front.
+    ``none``
+        Hold the base rate. For a run whose length is not settled yet -- keep
+        extending it, then anneal with one short low-``learning_rate`` run at the
+        end rather than letting it stop at full rate.
+
+    An unknown name raises rather than quietly holding the base rate: a typo in
+    ``train.lr_schedule`` would otherwise turn a whole overnight run's decay off
+    with nothing in the log to show for it.
+    """
+    if schedule not in LR_SCHEDULES:
+        raise ValueError(f"train.lr_schedule must be one of {LR_SCHEDULES}, got {schedule!r}")
+    if warmup and step < warmup:
+        return (step + 1) / warmup
+    if schedule == "none" or total <= warmup:
+        return 1.0
+    progress = min(1.0, (step - warmup) / max(1, total - warmup))
+    return min_factor + (1.0 - min_factor) * 0.5 * (1.0 + math.cos(math.pi * progress))
+
+
+@torch.no_grad()
+def validate(model, loader, device, *, rank_weight: float, amp: bool) -> tuple[float, float]:
+    """Mean loss and top-1 accuracy over the held-out games."""
+    identity_loss = nn.CrossEntropyLoss(reduction="sum")
+    rank_loss = nn.CrossEntropyLoss(reduction="sum")
+    was_training = model.training
+    model.eval()
+    total_loss = 0.0
+    correct = 0
+    seen = 0
+    for frames, player_target, rank_target in loader:
+        frames = frames.to(device, non_blocking=True)
+        player_target = player_target.to(device, non_blocking=True)
+        rank_target = rank_target.to(device, non_blocking=True)
+        context = torch.autocast(device_type="cuda", dtype=torch.bfloat16) if amp else nullcontext()
+        with context:
+            embedding = model.encode(frames)
+            # Margin logits keep the number comparable with the training loss;
+            # accuracy comes from the plain cosines, which is what inference sees.
+            margin_logits = model.identity_head(embedding, player_target)
+            plain_logits = model.identity_head(embedding, None)
+            rank_logits = model.rank_head(embedding)
+            loss = identity_loss(margin_logits.float(), player_target) + rank_weight * rank_loss(
+                rank_logits.float(), rank_target
+            )
+        total_loss += float(loss)
+        correct += int((plain_logits.argmax(dim=1) == player_target).sum())
+        seen += len(player_target)
+    model.train(was_training)
+    if not seen:
+        return float("nan"), float("nan")
+    return total_loss / seen, correct / seen
+
+
+def train_model(cfg) -> Path:
+    log = get_logger()
+    store = GameStore.open(cfg.get_path("data.store_dir"))
+    splits = load_splits(cfg.get_path("split.path"))
+    train_player_indices = splits.loc[splits["split"] == "train", "player_idx"].to_numpy(copy=True)
+    train_player_indices.sort()
+    player_classes = {int(player): i for i, player in enumerate(train_player_indices)}
+    rows = np.flatnonzero(store.meta["player_idx"].isin(train_player_indices).to_numpy())
+    if not len(rows):
+        raise ValueError("train split contains no games")
+
+    seed = cfg.dotted("seed", 0)
+    spec = FeatureSpec.from_config(cfg)
+    device = resolve_device(cfg.dotted("train.device", "auto"))
+    batch_size = cfg.dotted("train.batch_size", 24)
+    val_every = cfg.dotted("train.val_every_steps", 0)
+    rows, val_rows = split_holdout(rows, cfg.dotted("train.val_games", 0) if val_every else 0, seed)
+
+    dataset = GameDataset(store, rows, player_classes, spec=spec, seed=seed)
+    # The sampler gets its own generator, re-seeded per epoch in the loop below.
+    # Left to the global torch RNG it would draw the same permutation in every
+    # run, because cli.py re-seeds that RNG at each process start and nothing
+    # between there and here consumes a different amount -- so a run resumed
+    # with train.resume would replay the first run's game order exactly, while
+    # set_epoch quietly varied only the ply sampling.
+    shuffle_generator = torch.Generator()
+    loader = DataLoader(
+        dataset,
+        batch_size=batch_size,
+        shuffle=True,
+        generator=shuffle_generator,
+        num_workers=cfg.dotted("train.num_workers", 0),
+        pin_memory=device.type == "cuda",
+        drop_last=False,
+        # Not persistent on purpose: set_epoch below relies on workers being
+        # respawned each epoch to pick up the new sampling seed.
+        persistent_workers=False,
+    )
+
+    val_loader = None
+    if len(val_rows):
+        # set_epoch is never called on this one, so its ply draws stay fixed and
+        # successive validations are comparable. Workers would be respawned on
+        # every call -- 15 s each on Windows -- for work the main process does
+        # in well under a second.
+        val_dataset = GameDataset(
+            store, val_rows, player_classes, spec=spec, seed=seed, augment=False
+        )
+        val_loader = DataLoader(
+            val_dataset,
+            batch_size=batch_size,
+            shuffle=False,
+            num_workers=0,
+            pin_memory=device.type == "cuda",
+        )
+
+    model = build_model(cfg, len(train_player_indices)).to(device)
+    model.set_channels_last(device.type == "cuda" and cfg.dotted("train.channels_last", True))
+    epochs = cfg.dotted("train.epochs", 1)
+    max_steps = cfg.dotted("train.max_steps", None)
+    total_steps = len(loader) * epochs
+    if max_steps is not None:
+        total_steps = min(total_steps, max_steps)
+    warmup_steps = cfg.dotted("train.warmup_steps", 0)
+
+    optimizer = torch.optim.AdamW(model.parameters(), **_optimizer_kwargs(cfg))
+    start_step, start_epoch = 0, 0
+    if cfg.dotted("train.resume", None):
+        start_step, start_epoch = _load_resume(
+            cfg.get_path("train.resume"), model, optimizer, cfg, len(loader)
+        )
+
+    # The LR curve belongs to the whole training plan, not to one invocation.
+    # With train.resume stitching epochs together, a per-run cosine would decay
+    # to the floor and jump back to full rate at every restart -- warm restarts,
+    # not the single decay the config describes. schedule_epochs says how long
+    # the plan is. Unset means "this run is the rest of it", which has to be
+    # measured from the resumed step: schedule_steps=total_steps alone would
+    # put a resumed run past the end of its own curve on its first step and
+    # train the whole thing at min_lr_factor.
+    schedule_epochs = cfg.dotted("train.schedule_epochs", None)
+    schedule_steps = len(loader) * schedule_epochs if schedule_epochs else start_step + total_steps
+    log.info(
+        "training started device=%s games=%d holdout=%d players=%d batch_size=%d epochs=%d"
+        " start_step=%d steps=%d schedule_steps=%d warmup=%d",
+        device,
+        len(dataset),
+        len(val_rows),
+        len(train_player_indices),
+        batch_size,
+        epochs,
+        start_step,
+        total_steps,
+        schedule_steps,
+        warmup_steps,
+    )
+
+    # Built after the resume so it can offset by start_step: LambdaLR counts
+    # from 0 every run, but the curve is keyed on the global step, so a resumed
+    # run picks the decay up where the previous one left off instead of warming
+    # up again. Overshooting the plan floors at min_lr_factor rather than
+    # turning back up.
+    scheduler = torch.optim.lr_scheduler.LambdaLR(
+        optimizer,
+        lambda completed: lr_factor(
+            start_step + completed,
+            warmup=warmup_steps,
+            total=schedule_steps,
+            schedule=cfg.dotted("train.lr_schedule", "cosine"),
+            min_factor=cfg.dotted("train.min_lr_factor", 0.05),
+        ),
+    )
+    identity_loss = nn.CrossEntropyLoss()
+    rank_loss = nn.CrossEntropyLoss()
+    rank_weight = cfg.dotted("train.rank_loss_weight", 0.1)
+    grad_clip = cfg.dotted("train.grad_clip", 0.0)
+    log_every = cfg.dotted("train.log_every", 20)
+    checkpoint_every = cfg.dotted("train.checkpoint_every_steps", 0)
+    checkpoint_dir = cfg.get_path("train.checkpoint_dir") if checkpoint_every else None
+    # bf16 has fp32's exponent range, so gradients do not underflow and a
+    # GradScaler has nothing to do: its scale would only climb until it
+    # overflowed and cost an unscale_ sync every step on the way there.
+    amp_enabled = device.type == "cuda" and cfg.dotted("train.amp", True)
+    model.train()
+    step = start_step
+    # Where a later resume should pick the epoch counter up; the sampling rng is
+    # keyed on it, so reusing an epoch number would replay its exact ply draws.
+    next_epoch = start_epoch
+    validated_at = -1
+    for epoch in range(start_epoch, start_epoch + epochs):
+        dataset.set_epoch(epoch)
+        # Keyed on the epoch, like the dataset's ply sampling: reproducible from
+        # one run to the next, and a different order every epoch.
+        shuffle_generator.manual_seed(seed + epoch)
+        next_epoch = epoch + 1
+        for frames, player_target, rank_target in loader:
+            frames = frames.to(device, non_blocking=True)
+            player_target = player_target.to(device, non_blocking=True)
+            rank_target = rank_target.to(device, non_blocking=True)
+            optimizer.zero_grad(set_to_none=True)
+            autocast_context = (
+                torch.autocast(device_type="cuda", dtype=torch.bfloat16)
+                if amp_enabled
+                else nullcontext()
+            )
+            with autocast_context:
+                _, player_logits, rank_logits = model(frames, player_target)
+                loss = identity_loss(player_logits, player_target) + rank_weight * rank_loss(
+                    rank_logits, rank_target
+                )
+            loss.backward()
+            if grad_clip:
+                nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+            optimizer.step()
+            # Read before stepping the scheduler: afterwards get_last_lr is the
+            # rate for the *next* step, not the one that produced this loss.
+            current_lr = scheduler.get_last_lr()[0]
+            scheduler.step()
+            step += 1
+            if step == start_step + 1 or step % log_every == 0:
+                log.info(
+                    "epoch=%d step=%d loss=%.5f lr=%.2e",
+                    epoch + 1,
+                    step,
+                    loss.item(),
+                    current_lr,
+                )
+            if val_loader is not None and val_every and step % val_every == 0:
+                val_loss, val_top1 = validate(
+                    model, val_loader, device, rank_weight=rank_weight, amp=amp_enabled
+                )
+                log.info("validation step=%d loss=%.5f top1=%.4f", step, val_loss, val_top1)
+                validated_at = step
+            if checkpoint_every and step % checkpoint_every == 0:
+                checkpoint_path = checkpoint_dir / f"step_{step:08d}.pt"
+                _save_checkpoint(
+                    model=model,
+                    cfg=cfg,
+                    train_player_indices=train_player_indices,
+                    step=step,
+                    epoch=next_epoch,
+                    optimizer=optimizer,
+                    output=checkpoint_path,
+                )
+                log.info("periodic checkpoint written to %s", checkpoint_path)
+            # Relative to this run: on a resume `step` starts in the thousands,
+            # and max_steps is how many more to do, not where to stop.
+            if max_steps is not None and step - start_step >= max_steps:
+                break
+        if max_steps is not None and step - start_step >= max_steps:
+            break
+
+    if val_loader is not None and step != validated_at:
+        val_loss, val_top1 = validate(
+            model, val_loader, device, rank_weight=rank_weight, amp=amp_enabled
+        )
+        log.info("validation step=%d loss=%.5f top1=%.4f (final)", step, val_loss, val_top1)
+
+    output = cfg.get_path("train.checkpoint")
+    _save_checkpoint(
+        output=output,
+        model=model,
+        cfg=cfg,
+        train_player_indices=train_player_indices,
+        step=step,
+        epoch=next_epoch,
+        optimizer=optimizer,
+    )
+    log.info("checkpoint written to %s after %d steps", output, step)
+    return Path(output)

@@ -1,0 +1,66 @@
+"""The preprocessing a checkpoint was trained with.
+
+Training and inference have to agree on how a game becomes planes. They cannot
+agree by both reading the config, because the config is editable between the
+two runs: flip ``features.orientation`` to ``canonical`` after training and
+evaluation silently scores a model on boards in a frame it never saw. So the
+spec travels inside the checkpoint and inference follows it, not the YAML.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+
+import numpy as np
+
+from ..features import canonical_transform, game_planes, sample_plies
+
+
+@dataclass(frozen=True)
+class FeatureSpec:
+    k_plies: int = 32
+    opening_moves: int = 60
+    opening_fraction: float = 0.5
+    orientation: str = "none"
+
+    @classmethod
+    def from_config(cls, cfg) -> FeatureSpec:
+        return cls(
+            k_plies=cfg.dotted("features.k_plies", 32),
+            opening_moves=cfg.dotted("features.opening_moves", 60),
+            opening_fraction=cfg.dotted("features.opening_fraction", 0.5),
+            orientation=cfg.dotted("features.orientation", "none"),
+        )
+
+    def as_dict(self) -> dict:
+        return asdict(self)
+
+
+def game_frames(
+    moves: np.ndarray,
+    me_is_black: bool,
+    spec: FeatureSpec,
+    rng: np.random.Generator,
+    *,
+    augment: bool,
+) -> np.ndarray:
+    """Sample plies and build ``(k_plies, NUM_CHANNELS, 19, 19)`` for one game.
+
+    ``augment=False`` at inference: ``random_d4`` is a training-time
+    augmentation, so evaluating with it would just add variance. ``canonical``
+    is a genuine change of frame and therefore applies on both sides.
+    """
+    plies = sample_plies(
+        len(moves),
+        me_is_black,
+        spec.k_plies,
+        rng,
+        opening_moves=spec.opening_moves,
+        opening_fraction=spec.opening_fraction,
+    )
+    transform = 0
+    if spec.orientation == "canonical":
+        transform = canonical_transform(moves)
+    elif spec.orientation == "random_d4" and augment:
+        transform = int(rng.integers(8))
+    return game_planes(moves, plies, me_is_black, transform=transform)

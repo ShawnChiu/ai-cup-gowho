@@ -14,6 +14,12 @@ channels:
   - conda-forge
 dependencies:
   - python=3.11
+  # OpenBLAS, not MKL. conda-forge's MKL depends on llvm-openmp and loads
+  # libomp.dll on the first BLAS gemm, while the pip torch wheel has already
+  # loaded its own Intel libiomp5md.dll -- two OpenMP runtimes in one process,
+  # which aborts with "OMP: Error #15" the moment a script touches torch and
+  # then numpy. The pthreads OpenBLAS build has no OpenMP at all.
+  - libblas=*=*openblas
   - numpy>=1.26
   - pandas>=2.2
   - pyarrow>=15

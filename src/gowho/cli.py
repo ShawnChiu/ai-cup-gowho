@@ -23,7 +23,7 @@ from .evaluate import accuracy_by_group, top_k_accuracy
 from .localeval import LocalEvalSet, build_local_eval, load_questions
 from .splits import build_splits, load_splits, players_in
 from .utils.config import load_config
-from .utils.logging import setup_logging
+from .utils.logging import get_logger, setup_logging
 from .utils.seed import seed_everything
 
 
@@ -40,7 +40,7 @@ def cmd_build_dataset(cfg) -> None:
         chunk_size=cfg.dotted("data.chunk_size", 20_000),
         limit_per_file=cfg.dotted("data.limit_per_file", None),
     )
-    log = setup_logging()
+    log = get_logger()
     # meta["rank"], not meta.rank -- the latter is DataFrame.rank.
     log.info(
         "games=%d players=%d ranks=%d",
@@ -116,7 +116,7 @@ def _run_ngram(cfg, log) -> tuple[object, np.ndarray, np.ndarray, np.ndarray, st
         sublinear_tf=cfg.dotted("ngram.sublinear_tf", True),
     ).fit(by_player)
 
-    meta, question_sgfs = load_questions(paths.questions_csv)
+    meta, question_sgfs, _ = load_questions(paths.questions_csv)
     scores = matcher.score(question_sgfs)
 
     answers = pd.read_csv(paths.answers_csv)
@@ -126,7 +126,7 @@ def _run_ngram(cfg, log) -> tuple[object, np.ndarray, np.ndarray, np.ndarray, st
 
 def cmd_ngram(cfg) -> None:
     """Run the opening-ngram baseline against the local eval set."""
-    log = setup_logging()
+    log = get_logger()
     matcher, scores, truth, query_sizes, split = _run_ngram(cfg, log)
 
     result = top_k_accuracy(scores, matcher.candidate_ids, truth, query_sizes=query_sizes)
@@ -147,7 +147,7 @@ def _ranks_of(player_rank: pd.Series, player_ids, what: str) -> np.ndarray:
 
 def cmd_rank_eval(cfg) -> None:
     """Measure identification among players of the same rank."""
-    log = setup_logging()
+    log = get_logger()
     # ranks live in the store, so check both inputs before the six-second fit
     store_dir = cfg.get_path("data.store_dir")
     if not (store_dir / META_FILE).exists():
@@ -179,11 +179,101 @@ def cmd_rank_eval(cfg) -> None:
 
 
 def cmd_train(cfg) -> None:
-    raise SystemExit(
-        "training is not implemented yet -- that is the W2-W3 milestone.\n"
-        "See docs/ROADMAP.md. The data pipeline, local eval protocol and the\n"
-        "n-gram floor baseline (W1) are done and runnable today."
+    from .models.training import train_model
+
+    train_model(cfg)
+
+
+def cmd_cnn_eval(cfg) -> None:
+    """Evaluate a trained CNN/Transformer by prototype similarity."""
+    from .models.inference import encode_sgfs, load_checkpoint
+    from .models.spec import FeatureSpec
+    from .utils.device import resolve_device
+
+    log = get_logger()
+    split = cfg.dotted("eval.run_on", "val")
+    paths = LocalEvalSet.at(cfg.get_path("eval.out_dir"), split)
+    if not paths.candidates_csv.exists():
+        raise SystemExit(f"{paths.candidates_csv} missing; run `make eval-split` first")
+
+    device = resolve_device(cfg.dotted("eval.device", "auto"))
+    model, spec = load_checkpoint(cfg.get_path("train.checkpoint"), device)
+    config_spec = FeatureSpec.from_config(cfg)
+    if spec != config_spec:
+        log.warning(
+            "checkpoint was trained with %s, config says %s; following the checkpoint",
+            spec,
+            config_spec,
+        )
+    encode_kwargs = {
+        "spec": spec,
+        "device": device,
+        "batch_size": cfg.dotted("eval.embedding_batch_size", 32),
+        "samples": cfg.dotted("eval.ply_samples", 1),
+        "seed": cfg.dotted("seed", 0),
+    }
+
+    # Encoding the pool is 400 x 100 games x k_plies board forwards, which is
+    # tens of minutes even on a GPU, so it reports progress as it goes.
+    candidates = pd.read_csv(paths.candidates_csv)
+    galleries = list(candidates.groupby("player_id", sort=True))
+    candidate_ids = np.array([player_id for player_id, _ in galleries])
+    log.info("encoding %d candidate galleries", len(galleries))
+    prototypes = []
+    for done, (_, gallery) in enumerate(galleries, start=1):
+        embeddings = encode_sgfs(
+            model,
+            gallery["sgf_content"].tolist(),
+            colors=gallery["color"].tolist(),
+            **encode_kwargs,
+        )
+        prototypes.append(embeddings.mean(axis=0))
+        if done % 25 == 0 or done == len(galleries):
+            log.info("  candidates %d/%d", done, len(galleries))
+    prototypes = np.asarray(prototypes)
+    prototypes /= np.linalg.norm(prototypes, axis=1, keepdims=True).clip(min=1e-12)
+
+    meta, question_sgfs, question_colors = load_questions(paths.questions_csv)
+    log.info("encoding %d questions", len(question_sgfs))
+    queries = []
+    for done, (sgfs, colors) in enumerate(zip(question_sgfs, question_colors), start=1):
+        queries.append(encode_sgfs(model, sgfs, colors=colors, **encode_kwargs).mean(axis=0))
+        if done % 50 == 0 or done == len(question_sgfs):
+            log.info("  questions %d/%d", done, len(question_sgfs))
+    query_embeddings = np.asarray(queries)
+    query_embeddings /= np.linalg.norm(query_embeddings, axis=1, keepdims=True).clip(min=1e-12)
+    scores = query_embeddings @ prototypes.T
+    answers = pd.read_csv(paths.answers_csv)
+    truth = answers.set_index("question_id").loc[meta["question_id"], "player_id"].to_numpy()
+    result = top_k_accuracy(
+        scores,
+        candidate_ids,
+        truth,
+        query_sizes=meta["num_games"].to_numpy(),
     )
+    log.info("CNN/Transformer prototype evaluation [%s split]\n%s", split, result)
+
+
+def apply_run_name(cfg, explicit: set[str]) -> None:
+    """Send a named run's outputs to ``runs/<name>/`` instead of the defaults.
+
+    Without it every run writes to the one path the config names: they append
+    into a shared log and overwrite each other's checkpoints. An explicit
+    ``--set train.checkpoint=...`` still wins, so a name is a default, not a
+    cage.
+    """
+    name = cfg.dotted("run.name", None)
+    if not name:
+        return
+    defaults = {
+        "train.log_file": f"runs/{name}/train.log",
+        "train.checkpoint_dir": f"runs/{name}/checkpoints",
+        "train.checkpoint": f"runs/{name}/final.pt",
+    }
+    train = cfg.setdefault("train", {})
+    for key, value in defaults.items():
+        if key not in explicit:
+            train[key.split(".", 1)[1]] = value
 
 
 COMMANDS = {
@@ -192,6 +282,7 @@ COMMANDS = {
     "make-eval": cmd_make_eval,
     "ngram": cmd_ngram,
     "rank-eval": cmd_rank_eval,
+    "cnn-eval": cmd_cnn_eval,
     "train": cmd_train,
 }
 
@@ -206,13 +297,16 @@ def main(argv: list[str] | None = None) -> int:
         action="append",
         default=[],
         metavar="KEY=VALUE",
-        help="override a config value, e.g. --set eval.gallery_size=40",
+        help="override a config value, e.g. --set eval.gallery_size=40;"
+        " --set run.name=foo puts that run's log and checkpoints under runs/foo/",
     )
     parser.add_argument("--log-level", default="INFO")
     args = parser.parse_args(argv)
 
-    setup_logging(args.log_level)
     cfg = load_config(args.config, args.overrides)
+    apply_run_name(cfg, {override.partition("=")[0].strip() for override in args.overrides})
+    log_file = cfg.dotted("train.log_file", None) if args.command == "train" else None
+    setup_logging(args.log_level, cfg.get_path("train.log_file") if log_file else None)
     seed_everything(cfg.dotted("seed", 0))
 
     COMMANDS[args.command](cfg)

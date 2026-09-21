@@ -45,6 +45,9 @@ Windows 沒有 make，直接用右欄指令，行為完全相同：
 | 評分集 | `make eval-split` | `python -m gowho.cli make-eval --config configs/local_eval.yaml` |
 | baseline | `make ngram` | `python -m gowho.cli ngram --config configs/ngram.yaml` |
 | 同棋力玩家評估 | — | `python -m gowho.cli rank-eval --config configs/ngram.yaml` |
+| CNN + Transformer 訓練 | `make train` | `python -m gowho.cli train --config configs/baseline_cnn.yaml` |
+| CNN CPU smoke | `make smoke` | `python -m gowho.cli train --config configs/smoke.yaml` |
+| CNN 候選評分 | — | `python -m gowho.cli cnn-eval --config configs/baseline_cnn.yaml` |
 | 測試 | `make test` | `pytest` |
 
 以下逐步說明每一步的產出與該看到的輸出。
@@ -89,7 +92,7 @@ pre-commit install      # 選用；含 nbstripout，notebook 不會產生無法 
 make test        # 或 pytest
 ```
 
-**預期**：`39 passed`。測試完全自給自足，不碰 `data/` —— 其中 `tests/reference_board.py`
+**預期**：`69 passed`。測試完全自給自足，不碰 `data/` —— 其中 `tests/reference_board.py`
 是獨立的 naive 圍棋實作，用來交叉驗證 numba 版的 `board.py`。
 這步過了代表環境沒問題，再去動 1.3 GB 的資料。
 
@@ -215,10 +218,13 @@ bash scripts/sync_to_trainer.sh user@gpu-box [遠端 repo 路徑]
 ```
 
 訓練機自己只要做步驟 1–2（torch 裝 cu 版）。程式碼走 git，不走這個腳本。
-Windows 端若透過 SSH 跑長時訓練又沒有 tmux，用 `scripts/train_bg.ps1` 背景啟動並 tail log。
+同一台機器上跑多個實驗時帶 `--set run.name=<名稱>`，log 與 checkpoint 會全部改寫到
+`runs/<名稱>/` 底下；不帶就用 config 裡的預設路徑。沒有這個，兩個 run 會接在同一個
+log 檔後面，並且互相覆蓋 checkpoint。
 
-> `make smoke` 與 `make train` 目前會失敗：`configs/smoke.yaml`、`configs/baseline_cnn.yaml`
-> 還不存在，`cli train` 本身也還是 stub。那是 W2–W3 的里程碑，見 [docs/ROADMAP.md](docs/ROADMAP.md)。
+> 3070 Ti（8 GB）實測：batch 24、k_plies 32 時約 6 step/s = 4,600 盤面/秒，
+> 一個 epoch（23,892 步）約 66 分鐘，VRAM 佔 4.5 GB。長跑前先用
+> `--set train.max_steps=200` 量一次自己機器的速度。
 
 ---
 
