@@ -50,6 +50,23 @@ def test_rank_prior_reorders_but_never_removes():
     np.testing.assert_allclose(M.apply_rank_prior(scores, logp, candidate_rank, weight=0.0), scores)
 
 
+def test_fuse_scores_blends_aligned_models_and_normalizes_scales():
+    ngram = np.array([[1.0, 0.0, 0.0]])
+    cnn = np.array([[0.0, 20.0, 0.0]])
+
+    fused = M.fuse_scores(ngram, cnn, ngram_weight=1.0, cnn_weight=0.0)
+
+    assert np.argmax(fused[0]) == 0
+    np.testing.assert_allclose(fused.mean(axis=1), 0.0, atol=1e-6)
+
+
+def test_fuse_scores_rejects_misaligned_inputs_or_zero_weights():
+    with pytest.raises(ValueError, match="same shape"):
+        M.fuse_scores(np.zeros((1, 2)), np.zeros((1, 3)))
+    with pytest.raises(ValueError, match="weights"):
+        M.fuse_scores(np.zeros((1, 2)), np.zeros((1, 2)), ngram_weight=0, cnn_weight=0)
+
+
 def test_sinkhorn_balances_a_contested_column():
     # both queries prefer candidate 0; a one-to-one matching must split them
     scores = np.array([[0.9, 0.8, 0.1], [0.95, 0.4, 0.2]])

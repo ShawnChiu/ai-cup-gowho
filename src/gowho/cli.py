@@ -136,6 +136,13 @@ def cmd_ngram(cfg) -> None:
     log = get_logger()
     matcher, scores, truth, query_sizes, split = _run_ngram(cfg, log)
 
+    score_path = cfg.dotted("ensemble.ngram_scores_path", None)
+    if score_path is not None:
+        output = cfg.get_path("ensemble.ngram_scores_path")
+        output.parent.mkdir(parents=True, exist_ok=True)
+        np.save(output, scores)
+        log.info("saved n-gram scores to %s", output)
+
     result = top_k_accuracy(scores, matcher.candidate_ids, truth, query_sizes=query_sizes)
     log.info("opening n-gram baseline [%s split]\n%s", split, result)
 
@@ -251,6 +258,24 @@ def cmd_cnn_eval(cfg) -> None:
     query_embeddings = np.asarray(queries)
     query_embeddings /= np.linalg.norm(query_embeddings, axis=1, keepdims=True).clip(min=1e-12)
     scores = query_embeddings @ prototypes.T
+    ensemble_path = cfg.dotted("ensemble.ngram_scores_path", None)
+    if ensemble_path is not None:
+        from .matching import fuse_scores
+
+        ngram_path = cfg.get_path("ensemble.ngram_scores_path")
+        if not ngram_path.exists():
+            raise SystemExit(
+                f"{ngram_path} missing; run ngram with "
+                "--set ensemble.ngram_scores_path=<path> first"
+            )
+        ngram_scores = np.load(ngram_path)
+        scores = fuse_scores(
+            ngram_scores,
+            scores,
+            ngram_weight=cfg.dotted("ensemble.ngram_weight", 0.5),
+            cnn_weight=cfg.dotted("ensemble.cnn_weight", 0.5),
+            normalize=cfg.dotted("ensemble.normalize", True),
+        )
     answers = pd.read_csv(paths.answers_csv)
     truth = answers.set_index("question_id").loc[meta["question_id"], "player_id"].to_numpy()
     result = top_k_accuracy(

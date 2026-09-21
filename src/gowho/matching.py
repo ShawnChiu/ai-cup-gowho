@@ -109,6 +109,41 @@ def apply_rank_prior(
     return scores + weight * query_rank_logprob[:, candidate_rank]
 
 
+def fuse_scores(
+    ngram_scores: np.ndarray,
+    cnn_scores: np.ndarray,
+    *,
+    ngram_weight: float = 0.5,
+    cnn_weight: float = 0.5,
+    normalize: bool = True,
+) -> np.ndarray:
+    """Fuse aligned n-gram and CNN candidate scores for ranking.
+
+    The inputs must use identical query and candidate ordering. Row-wise
+    z-score normalization makes the weights comparable when the two models'
+    score scales differ; set ``normalize=False`` to blend raw scores.
+    """
+    ngram_scores = np.asarray(ngram_scores, dtype=np.float32)
+    cnn_scores = np.asarray(cnn_scores, dtype=np.float32)
+    if ngram_scores.ndim != 2 or cnn_scores.ndim != 2:
+        raise ValueError("both score matrices must be 2-D")
+    if ngram_scores.shape != cnn_scores.shape:
+        raise ValueError("score matrices must have the same shape and ordering")
+    if ngram_weight < 0 or cnn_weight < 0 or ngram_weight + cnn_weight <= 0:
+        raise ValueError("score weights must be non-negative and not both zero")
+
+    def scale(scores: np.ndarray) -> np.ndarray:
+        centered = scores - scores.mean(axis=1, keepdims=True)
+        deviation = scores.std(axis=1, keepdims=True)
+        return centered / np.maximum(deviation, 1e-12)
+
+    if normalize:
+        ngram_scores = scale(ngram_scores)
+        cnn_scores = scale(cnn_scores)
+    total = ngram_weight + cnn_weight
+    return (ngram_weight * ngram_scores + cnn_weight * cnn_scores) / total
+
+
 def sinkhorn(scores: np.ndarray, temperature: float = 0.05, iters: int = 50) -> np.ndarray:
     """Balance a score matrix towards a one-to-one question/candidate matching.
 
