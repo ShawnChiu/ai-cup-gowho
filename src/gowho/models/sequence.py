@@ -5,7 +5,7 @@ from __future__ import annotations
 import torch
 from torch import nn
 
-from ..features import NUM_CHANNELS
+from ..features import NUM_CHANNELS, PLY_SCALE
 from .encoder import BoardEncoder
 
 
@@ -25,11 +25,17 @@ class GameEncoder(nn.Module):
         max_plies: int = 32,
         dropout: float = 0.1,
         channels_last: bool = False,
+        use_real_move_positions: bool = False,
+        sequence_pooling: str = "mean",
     ) -> None:
         super().__init__()
+        if sequence_pooling not in {"mean", "attention"}:
+            raise ValueError("sequence_pooling must be 'mean' or 'attention'")
         self.embedding_dim = embedding_dim
         self.max_plies = max_plies
         self.channels_last = channels_last
+        self.use_real_move_positions = use_real_move_positions
+        self.sequence_pooling = sequence_pooling
         self.board = BoardEncoder(
             in_channels,
             channels=cnn_channels,
@@ -37,6 +43,10 @@ class GameEncoder(nn.Module):
             embedding_dim=embedding_dim,
         )
         self.position = nn.Parameter(torch.zeros(1, max_plies, embedding_dim))
+        self.move_position = nn.Linear(1, embedding_dim) if use_real_move_positions else None
+        self.attention_pool = (
+            nn.Linear(embedding_dim, 1) if sequence_pooling == "attention" else None
+        )
         layer = nn.TransformerEncoderLayer(
             d_model=embedding_dim,
             nhead=transformer_heads,
@@ -53,7 +63,11 @@ class GameEncoder(nn.Module):
         )
         self.output_norm = nn.LayerNorm(embedding_dim)
 
-    def forward(self, frames: torch.Tensor) -> torch.Tensor:
+    def forward(
+        self,
+        frames: torch.Tensor,
+        move_positions: torch.Tensor | None = None,
+    ) -> torch.Tensor:
         if frames.ndim != 5:
             raise ValueError(
                 f"expected (batch, plies, channels, height, width), got {tuple(frames.shape)}"
@@ -67,5 +81,19 @@ class GameEncoder(nn.Module):
         else:
             flat = flat.contiguous()
         tokens = self.board(flat).reshape(batch, plies, self.embedding_dim)
-        tokens = self.transformer(tokens + self.position[:, :plies])
-        return self.output_norm(tokens.mean(dim=1))
+        tokens = tokens + self.position[:, :plies]
+        if self.use_real_move_positions:
+            if move_positions is None or move_positions.shape != (batch, plies):
+                raise ValueError(
+                    f"expected move_positions with shape {(batch, plies)}, "
+                    f"got {None if move_positions is None else tuple(move_positions.shape)}"
+                )
+            positions = move_positions.to(dtype=tokens.dtype).unsqueeze(-1) / PLY_SCALE
+            tokens = tokens + self.move_position(positions)
+        tokens = self.transformer(tokens)
+        if self.sequence_pooling == "mean":
+            pooled = tokens.mean(dim=1)
+        else:
+            weights = torch.softmax(self.attention_pool(tokens).squeeze(-1), dim=1)
+            pooled = (tokens * weights.unsqueeze(-1)).sum(dim=1)
+        return self.output_norm(pooled)

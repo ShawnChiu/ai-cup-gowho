@@ -5,6 +5,7 @@ torch = pytest.importorskip("torch")
 from gowho.features import NUM_CHANNELS  # noqa: E402
 from gowho.models import GoWhoModel  # noqa: E402
 from gowho.models.heads import ArcFaceHead  # noqa: E402
+from gowho.models.sequence import GameEncoder  # noqa: E402
 
 
 def test_w3_model_forward_and_backward_shapes():
@@ -53,3 +54,27 @@ def test_arcface_margin_never_rewards_a_badly_wrong_target():
     with_margin = head(embeddings, targets)
     without_margin = head(embeddings)
     assert with_margin[0, 0] < without_margin[0, 0]
+
+
+def test_attention_pooling_returns_one_embedding_per_game():
+    encoder = GameEncoder(
+        in_channels=NUM_CHANNELS,
+        embedding_dim=16,
+        cnn_channels=8,
+        cnn_blocks=1,
+        transformer_layers=1,
+        transformer_heads=4,
+        transformer_ffn=32,
+        max_plies=3,
+        sequence_pooling="attention",
+    )
+    frames = torch.randn(2, 3, NUM_CHANNELS, 19, 19)
+
+    embedding = encoder(frames)
+
+    assert embedding.shape == (2, 16)
+
+
+def test_sequence_pooling_rejects_unknown_mode():
+    with pytest.raises(ValueError, match="sequence_pooling"):
+        GameEncoder(sequence_pooling="max")

@@ -34,6 +34,8 @@ def _model_kwargs(cfg) -> dict:
         "dropout": cfg.dotted("model.dropout", 0.1),
         "arcface_scale": cfg.dotted("model.arcface_scale", 32.0),
         "arcface_margin": cfg.dotted("model.arcface_margin", 0.2),
+        "use_real_move_positions": cfg.dotted("features.real_move_positions", False),
+        "sequence_pooling": cfg.dotted("model.sequence_pooling", "mean"),
     }
 
 
