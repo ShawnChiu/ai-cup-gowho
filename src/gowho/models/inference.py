@@ -9,6 +9,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from ..features import sample_plies
 from ..sgf import parse_moves
 from .model import GoWhoModel
 from .spec import FeatureSpec, game_frames
@@ -61,6 +62,7 @@ def encode_sgfs(
     batch_size: int = 32,
     samples: int = 1,
     seed: int = 0,
+    d4_tta: bool = False,
 ) -> np.ndarray:
     """Encode games and return one normalized embedding per game.
 
@@ -71,7 +73,8 @@ def encode_sgfs(
     Every game is seeded from its own contents, so which plies get sampled does
     not depend on how the games were batched or on how many calls came before:
     two evaluation runs compare like with like. ``samples`` averages several
-    ply draws per game, trading time for a less noisy embedding.
+    ply draws per game, trading time for a less noisy embedding. ``d4_tta``
+    additionally averages the eight fixed board symmetries for every draw.
 
     The model is put in eval mode: with BatchNorm in training mode the
     embeddings would depend on the batch, which is exactly what this promises
@@ -84,21 +87,52 @@ def encode_sgfs(
     # would otherwise sit at ~890 MB of host RAM no matter what batch_size is.
     outputs = []
     batch: list[np.ndarray] = []
+    position_batch: list[np.ndarray] = []
+    use_real_move_positions = model.encoder.use_real_move_positions
 
     def flush() -> None:
         stacked = torch.from_numpy(np.stack(batch)).to(device)
-        outputs.append(model.encode(stacked).cpu().numpy())
+        positions = None
+        if use_real_move_positions:
+            positions = torch.from_numpy(np.stack(position_batch)).to(device)
+        outputs.append(model.encode(stacked, positions).cpu().numpy())
         batch.clear()
+        position_batch.clear()
 
     try:
         for i, sgf in enumerate(sgfs):
             moves = parse_moves(sgf)
             me_is_black = True if colors is None else _is_black(colors[i])
             rng = np.random.default_rng(_game_seed(sgf, seed))
+            transforms = range(8) if d4_tta else (None,)
             for _ in range(samples):
-                batch.append(game_frames(moves, me_is_black, spec, rng, augment=False))
-                if len(batch) == batch_size:
-                    flush()
+                plies = sample_plies(
+                    len(moves),
+                    me_is_black,
+                    spec.k_plies,
+                    rng,
+                    opening_moves=spec.opening_moves,
+                    opening_fraction=spec.opening_fraction,
+                )
+                for transform in transforms:
+                    result = game_frames(
+                        moves,
+                        me_is_black,
+                        spec,
+                        rng,
+                        augment=False,
+                        transform_override=transform,
+                        plies_override=plies,
+                        return_plies=use_real_move_positions,
+                    )
+                    if use_real_move_positions:
+                        frames, _ = result
+                        position_batch.append(plies.astype(np.float32))
+                    else:
+                        frames = result
+                    batch.append(frames)
+                    if len(batch) == batch_size:
+                        flush()
         if batch:
             flush()
     finally:
@@ -108,7 +142,8 @@ def encode_sgfs(
         return np.zeros((0, model.encoder.embedding_dim), dtype=np.float32)
 
     embeddings = np.concatenate(outputs, axis=0)
-    if samples > 1:
-        embeddings = embeddings.reshape(len(sgfs), samples, -1).mean(axis=1)
+    draws_per_game = samples * (8 if d4_tta else 1)
+    if draws_per_game > 1:
+        embeddings = embeddings.reshape(len(sgfs), draws_per_game, -1).mean(axis=1)
     norms = np.linalg.norm(embeddings, axis=1, keepdims=True).clip(min=1e-12)
     return embeddings / norms

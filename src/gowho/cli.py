@@ -218,6 +218,7 @@ def cmd_cnn_eval(cfg) -> None:
         "batch_size": cfg.dotted("eval.embedding_batch_size", 32),
         "samples": cfg.dotted("eval.ply_samples", 1),
         "seed": cfg.dotted("seed", 0),
+        "d4_tta": cfg.dotted("eval.d4_tta", False),
     }
 
     # Encoding the pool is 400 x 100 games x k_plies board forwards, which is

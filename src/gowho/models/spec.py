@@ -50,24 +50,41 @@ def game_frames(
     rng: np.random.Generator,
     *,
     augment: bool,
-) -> np.ndarray:
+    transform_override: int | None = None,
+    plies_override: np.ndarray | None = None,
+    return_plies: bool = False,
+) -> np.ndarray | tuple[np.ndarray, np.ndarray]:
     """Sample plies and build ``(k_plies, NUM_CHANNELS, 19, 19)`` for one game.
 
     ``augment=False`` at inference: ``random_d4`` is a training-time
     augmentation, so evaluating with it would just add variance. ``canonical``
     is a genuine change of frame and therefore applies on both sides.
     """
-    plies = sample_plies(
-        len(moves),
-        me_is_black,
-        spec.k_plies,
-        rng,
-        opening_moves=spec.opening_moves,
-        opening_fraction=spec.opening_fraction,
+    plies = (
+        np.asarray(plies_override, dtype=np.int32)
+        if plies_override is not None
+        else sample_plies(
+            len(moves),
+            me_is_black,
+            spec.k_plies,
+            rng,
+            opening_moves=spec.opening_moves,
+            opening_fraction=spec.opening_fraction,
+        )
     )
-    transform = 0
-    if spec.orientation == "canonical":
-        transform = canonical_transform(moves)
-    elif spec.orientation == "random_d4" and augment:
-        transform = int(rng.integers(8))
-    return game_planes(moves, plies, me_is_black, transform=transform)
+    if transform_override is not None:
+        transform = transform_override
+    else:
+        transform = 0
+        if spec.orientation == "canonical":
+            transform = canonical_transform(moves)
+        elif spec.orientation == "random_d4" and augment:
+            transform = int(rng.integers(8))
+    frames = game_planes(
+        moves,
+        plies,
+        me_is_black,
+        transform=transform,
+        history_planes=spec.history_planes,
+    )
+    return (frames, plies) if return_plies else frames

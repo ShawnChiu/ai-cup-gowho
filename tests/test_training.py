@@ -2,6 +2,7 @@
 
 import logging
 import pickle
+from unittest.mock import patch
 
 import numpy as np
 import pandas as pd
@@ -144,6 +145,50 @@ def test_encoding_does_not_depend_on_batching(cfg):
     )
     assert averaged.shape == (3, 16)
     np.testing.assert_allclose(averaged, alone_averaged, atol=1e-4)
+
+
+def test_game_frames_can_return_the_real_sampled_plies():
+    moves = _moves(0)
+    spec = FeatureSpec(k_plies=4, opening_moves=8, opening_fraction=0.5)
+
+    frames, plies = game_frames(
+        moves,
+        True,
+        spec,
+        np.random.default_rng(0),
+        augment=False,
+        return_plies=True,
+    )
+
+    assert frames.shape == (4, 16, 19, 19)
+    assert plies.shape == (4,)
+    assert (plies % 2 == 0).all()
+    assert (plies >= 0).all() and (plies < len(moves)).all()
+
+
+def test_encoding_d4_tta_averages_eight_symmetries(cfg):
+    model, spec = load_checkpoint(train_model(cfg), torch.device("cpu"))
+    sgf = moves_to_sgf(_moves(0))
+
+    with (
+        patch.object(model, "encode", wraps=model.encode) as encode,
+        patch("gowho.models.inference.game_frames", wraps=game_frames) as frames,
+    ):
+        embedding = encode_sgfs(
+            model,
+            [sgf],
+            batch_size=2,
+            d4_tta=True,
+            spec=spec,
+            device=torch.device("cpu"),
+        )
+
+    assert encode.call_count == 4
+    sampled_plies = [call.kwargs["plies_override"] for call in frames.call_args_list]
+    assert len(sampled_plies) == 8
+    assert all(np.array_equal(sampled_plies[0], plies) for plies in sampled_plies)
+    assert embedding.shape == (1, 16)
+    np.testing.assert_allclose(np.linalg.norm(embedding, axis=1), 1.0, atol=1e-5)
 
 
 def test_resume_continues_the_counters_and_the_optimizer(cfg):
