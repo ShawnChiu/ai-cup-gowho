@@ -308,8 +308,20 @@ tests/
 
 ## 開發約定
 
+工程約定
+
 - 所有工作邏輯放在 `python -m gowho.cli <cmd> --config <yaml>`，Makefile 只是 Linux 端的薄包裝
 - 路徑一律 `pathlib`，進入點一律 `if __name__ == "__main__"` 保護（Windows 用 spawn）
 - 設定用 YAML，臨時調整用 `--set key.path=value`，不要改 config 檔來跑實驗
 - pre-commit 含 nbstripout，notebook 不會產生無法 review 的 diff
 - `data/`、`runs/`、checkpoint 都不進 git
+
+排版約定
+
+- 中文與英文之間留一個半形空格。
+- 標點符號使用全形。
+
+協作約定
+
+- 發 PR 時請在 Reviewers 指定對應的隊友。
+- 每個 PR 都要寫清楚 description(可請 AI 協助撰寫),不要留空。
