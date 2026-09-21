@@ -1,6 +1,8 @@
 import numpy as np
+import pytest
 
 from gowho import matching as M
+from gowho.baselines.ngram import OpeningNgramMatcher
 
 
 def toy_embeddings(n_candidates=6, per_candidate=5, dim=8, seed=0):
@@ -55,3 +57,24 @@ def test_sinkhorn_balances_a_contested_column():
 
     balanced = M.sinkhorn(scores, temperature=0.05)
     assert len({int(np.argmax(row)) for row in balanced}) == 2
+
+
+def test_ngram_score_aggregation_preserves_default_and_supports_votes():
+    matcher = OpeningNgramMatcher(min_df=1).fit(
+        {
+            "a": ["(;SZ[19];B[aa];W[ab])"],
+            "b": ["(;SZ[19];B[pp];W[pq])"],
+        }
+    )
+
+    query = [["(;SZ[19];B[aa])", "(;SZ[19];B[pp])"]]
+    np.testing.assert_allclose(matcher.score(query), matcher.score(query, "mean"))
+    assert np.argmax(matcher.score(query, "score_mean")) == 0
+    assert np.array_equal(matcher.score(query, "vote"), np.array([[1.0, 1.0]]))
+
+
+def test_ngram_score_rejects_unknown_query_aggregation():
+    matcher = OpeningNgramMatcher(min_df=1).fit({"a": ["(;SZ[19];B[aa])"]})
+
+    with pytest.raises(ValueError, match="query_aggregation"):
+        matcher.score([["(;SZ[19];B[aa])"]], "median")

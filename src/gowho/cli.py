@@ -96,6 +96,7 @@ def _run_ngram(cfg, log) -> tuple[object, np.ndarray, np.ndarray, np.ndarray, st
     question, the per-question query size, and the split that was used.
     """
     from .baselines.ngram import OpeningNgramMatcher
+    from .matching import csls
 
     split = cfg.dotted("eval.run_on", "val")
     paths = LocalEvalSet.at(cfg.get_path("eval.out_dir"), split)
@@ -117,7 +118,12 @@ def _run_ngram(cfg, log) -> tuple[object, np.ndarray, np.ndarray, np.ndarray, st
     ).fit(by_player)
 
     meta, question_sgfs, _ = load_questions(paths.questions_csv)
-    scores = matcher.score(question_sgfs)
+    scores = matcher.score(
+        question_sgfs,
+        query_aggregation=cfg.dotted("ngram.query_aggregation", "mean"),
+    )
+    if cfg.dotted("ngram.csls", False):
+        scores = csls(scores, k=cfg.dotted("ngram.csls_k", 10))
 
     answers = pd.read_csv(paths.answers_csv)
     truth = answers.set_index("question_id").loc[meta["question_id"], "player_id"].to_numpy()

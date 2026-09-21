@@ -87,10 +87,39 @@ class OpeningNgramMatcher:
         self._matrix = self.vectorizer.fit_transform(docs)
         return self
 
-    def score(self, question_sgfs: list[list[str]]) -> np.ndarray:
-        """``(n_questions, n_candidates)`` cosine similarities."""
+    def score(
+        self,
+        question_sgfs: list[list[str]],
+        query_aggregation: str = "mean",
+    ) -> np.ndarray:
+        """Score queries, optionally aggregating per-game candidate scores.
+
+        ``mean`` keeps the original pooled-document behavior. ``score_mean``
+        averages one score vector per game, while ``vote`` counts each game's
+        top-ranked candidate as one vote.
+        """
         if self._matrix is None:
             raise RuntimeError("fit() must be called before score()")
-        queries = self.vectorizer.transform([self._document(sgfs) for sgfs in question_sgfs])
-        # Both sides are l2-normalised by the vectorizer, so the dot product is cosine.
-        return np.asarray((queries @ self._matrix.T).todense(), dtype=np.float32)
+        if query_aggregation == "mean":
+            queries = self.vectorizer.transform([self._document(sgfs) for sgfs in question_sgfs])
+            # Both sides are l2-normalised by the vectorizer, so the dot product is cosine.
+            return np.asarray((queries @ self._matrix.T).todense(), dtype=np.float32)
+
+        if query_aggregation not in {"score_mean", "vote"}:
+            raise ValueError("query_aggregation must be 'mean', 'score_mean', or 'vote'")
+
+        offsets = np.cumsum([0] + [len(sgfs) for sgfs in question_sgfs])
+        game_documents = [self._document([sgf]) for sgfs in question_sgfs for sgf in sgfs]
+        queries = self.vectorizer.transform(game_documents)
+        all_game_scores = np.asarray((queries @ self._matrix.T).todense(), dtype=np.float32)
+        scores = np.zeros((len(question_sgfs), self._matrix.shape[0]), dtype=np.float32)
+        for question_index, (start, end) in enumerate(zip(offsets[:-1], offsets[1:])):
+            if start == end:
+                continue
+            game_scores = all_game_scores[start:end]
+            if query_aggregation == "score_mean":
+                scores[question_index] = game_scores.mean(axis=0)
+            else:
+                winners = np.argmax(game_scores, axis=1)
+                scores[question_index] = np.bincount(winners, minlength=self._matrix.shape[0])
+        return scores
