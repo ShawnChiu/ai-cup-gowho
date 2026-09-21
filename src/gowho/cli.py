@@ -200,6 +200,8 @@ def cmd_train(cfg) -> None:
 
 def cmd_cnn_eval(cfg) -> None:
     """Evaluate a trained CNN/Transformer by prototype similarity."""
+    import torch
+
     from .models.inference import encode_sgfs, load_checkpoint
     from .models.spec import FeatureSpec
     from .utils.device import resolve_device
@@ -275,6 +277,22 @@ def cmd_cnn_eval(cfg) -> None:
             ngram_weight=cfg.dotted("ensemble.ngram_weight", 0.5),
             cnn_weight=cfg.dotted("ensemble.cnn_weight", 0.5),
             normalize=cfg.dotted("ensemble.normalize", True),
+        )
+    if cfg.dotted("eval.rank_filter", False):
+        from .matching import filter_by_rank
+
+        store = GameStore.open(cfg.get_path("data.store_dir"))
+        player_rank = store.meta.drop_duplicates("player_id").set_index("player_id")["rank_idx"]
+        candidate_rank = _ranks_of(player_rank, candidate_ids, "CNN candidates")
+        with torch.no_grad():
+            rank_logits = (
+                model.rank_head(torch.from_numpy(query_embeddings).to(device)).cpu().numpy()
+            )
+        scores = filter_by_rank(
+            scores,
+            rank_logits,
+            candidate_rank,
+            tolerance=cfg.dotted("eval.rank_tolerance", 1),
         )
     answers = pd.read_csv(paths.answers_csv)
     truth = answers.set_index("question_id").loc[meta["question_id"], "player_id"].to_numpy()

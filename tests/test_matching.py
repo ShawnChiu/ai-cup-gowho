@@ -50,6 +50,25 @@ def test_rank_prior_reorders_but_never_removes():
     np.testing.assert_allclose(M.apply_rank_prior(scores, logp, candidate_rank, weight=0.0), scores)
 
 
+def test_rank_filter_keeps_nearby_candidates_without_changing_embeddings():
+    scores = np.array([[0.9, 0.8, 0.7, 0.6]])
+    rank_logits = np.array([[0.1, 0.8, 0.1]])
+    candidate_rank = np.array([0, 1, 2, 4])
+
+    filtered = M.filter_by_rank(scores, rank_logits, candidate_rank, tolerance=1)
+
+    np.testing.assert_array_equal(
+        filtered,
+        np.array([[0.9, 0.8, 0.7, -np.inf]]),
+    )
+    np.testing.assert_array_equal(scores, np.array([[0.9, 0.8, 0.7, 0.6]]))
+
+
+def test_rank_filter_rejects_invalid_tolerance():
+    with pytest.raises(ValueError, match="tolerance"):
+        M.filter_by_rank(np.zeros((1, 1)), np.zeros((1, 2)), np.array([0]), -1)
+
+
 def test_fuse_scores_blends_aligned_models_and_normalizes_scales():
     ngram = np.array([[1.0, 0.0, 0.0]])
     cnn = np.array([[0.0, 20.0, 0.0]])

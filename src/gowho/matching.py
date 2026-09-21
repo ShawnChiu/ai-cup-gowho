@@ -109,6 +109,34 @@ def apply_rank_prior(
     return scores + weight * query_rank_logprob[:, candidate_rank]
 
 
+def filter_by_rank(
+    scores: np.ndarray,
+    query_rank_logits: np.ndarray,
+    candidate_rank: np.ndarray,
+    tolerance: int = 1,
+) -> np.ndarray:
+    """Keep identity scores for candidates near the predicted query rank.
+
+    This is a hard inference-time pool restriction, intentionally separate from
+    the embedding so the identity fingerprint is unchanged. ``tolerance=1``
+    keeps the predicted rank and its immediate neighbours.
+    """
+    if tolerance < 0:
+        raise ValueError("tolerance must be non-negative")
+    if scores.ndim != 2 or query_rank_logits.ndim != 2:
+        raise ValueError("scores and query_rank_logits must be 2-D")
+    if scores.shape[0] != query_rank_logits.shape[0]:
+        raise ValueError("scores and query_rank_logits must have the same number of queries")
+    if scores.shape[1] != len(candidate_rank):
+        raise ValueError("candidate_rank must align with score columns")
+
+    predicted = np.argmax(query_rank_logits, axis=1)
+    allowed = np.abs(np.asarray(candidate_rank)[None, :] - predicted[:, None]) <= tolerance
+    filtered = np.array(scores, copy=True)
+    filtered[~allowed] = -np.inf
+    return filtered
+
+
 def fuse_scores(
     ngram_scores: np.ndarray,
     cnn_scores: np.ndarray,
