@@ -24,7 +24,7 @@ def load_checkpoint(path: str | Path, device: torch.device) -> tuple[GoWhoModel,
     player_indices = np.asarray(checkpoint["player_indices"])
     model = GoWhoModel(n_players=len(player_indices), **checkpoint["model_kwargs"])
     model.load_state_dict(checkpoint["model"])
-    spec = FeatureSpec(**checkpoint["features"])
+    spec = FeatureSpec.from_dict(checkpoint["features"])
     model = model.to(device).eval()
     model.set_channels_last(device.type == "cuda")
     return model, spec

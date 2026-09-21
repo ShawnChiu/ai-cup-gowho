@@ -198,13 +198,19 @@ def validate(model, loader, device, *, rank_weight: float, amp: bool) -> tuple[f
     total_loss = 0.0
     correct = 0
     seen = 0
-    for frames, player_target, rank_target in loader:
+    for batch in loader:
+        if model.encoder.use_real_move_positions:
+            frames, move_positions, player_target, rank_target = batch
+            move_positions = move_positions.to(device, non_blocking=True)
+        else:
+            frames, player_target, rank_target = batch
+            move_positions = None
         frames = frames.to(device, non_blocking=True)
         player_target = player_target.to(device, non_blocking=True)
         rank_target = rank_target.to(device, non_blocking=True)
         context = torch.autocast(device_type="cuda", dtype=torch.bfloat16) if amp else nullcontext()
         with context:
-            embedding = model.encode(frames)
+            embedding = model.encode(frames, move_positions)
             # Margin logits keep the number comparable with the training loss;
             # accuracy comes from the plain cosines, which is what inference sees.
             margin_logits = model.identity_head(embedding, player_target)
@@ -357,7 +363,13 @@ def train_model(cfg) -> Path:
         # one run to the next, and a different order every epoch.
         shuffle_generator.manual_seed(seed + epoch)
         next_epoch = epoch + 1
-        for frames, player_target, rank_target in loader:
+        for batch in loader:
+            if model.encoder.use_real_move_positions:
+                frames, move_positions, player_target, rank_target = batch
+                move_positions = move_positions.to(device, non_blocking=True)
+            else:
+                frames, player_target, rank_target = batch
+                move_positions = None
             frames = frames.to(device, non_blocking=True)
             player_target = player_target.to(device, non_blocking=True)
             rank_target = rank_target.to(device, non_blocking=True)
@@ -368,7 +380,7 @@ def train_model(cfg) -> Path:
                 else nullcontext()
             )
             with autocast_context:
-                _, player_logits, rank_logits = model(frames, player_target)
+                _, player_logits, rank_logits = model(frames, player_target, move_positions)
                 loss = identity_loss(player_logits, player_target) + rank_weight * rank_loss(
                     rank_logits, rank_target
                 )

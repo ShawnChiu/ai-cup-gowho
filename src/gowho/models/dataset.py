@@ -46,18 +46,27 @@ class GameDataset(Dataset):
     def set_epoch(self, epoch: int) -> None:
         self.epoch = epoch
 
-    def __getitem__(self, index: int) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    def __getitem__(self, index: int) -> tuple[torch.Tensor, ...]:
         row_index = int(self.rows[index])
         rng = np.random.default_rng(self.seed + self.epoch * 1_000_003 + index)
-        planes = game_frames(
+        frames = game_frames(
             self.store.moves(row_index),
             bool(self.me_is_black[index]),
             self.spec,
             rng,
             augment=self.augment,
+            return_plies=self.spec.real_move_positions,
         )
+        if self.spec.real_move_positions:
+            planes, plies = frames
+            return (
+                torch.from_numpy(planes),
+                torch.from_numpy(plies.astype(np.float32)),
+                torch.tensor(self.classes[index], dtype=torch.long),
+                torch.tensor(self.rank_idx[index], dtype=torch.long),
+            )
         return (
-            torch.from_numpy(planes),
+            torch.from_numpy(frames),
             torch.tensor(self.classes[index], dtype=torch.long),
             torch.tensor(self.rank_idx[index], dtype=torch.long),
         )

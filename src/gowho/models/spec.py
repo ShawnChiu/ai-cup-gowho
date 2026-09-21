@@ -22,6 +22,8 @@ class FeatureSpec:
     opening_moves: int = 60
     opening_fraction: float = 0.5
     orientation: str = "none"
+    real_move_positions: bool = False
+    history_planes: int = N_HISTORY
 
     @classmethod
     def from_config(cls, cfg) -> FeatureSpec:
