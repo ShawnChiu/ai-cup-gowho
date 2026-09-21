@@ -38,6 +38,7 @@ def build_splits(
     min_candidate_games: int = 120,
     black_only: bool = True,
     seed: int = 0,
+    return_fill_to_train: bool = False,
 ) -> pd.DataFrame:
     """Assign every ``player_idx`` to train, val or test.
 
@@ -73,8 +74,8 @@ def build_splits(
     rest = np.array([p for p in range(n_players) if p not in taken])
     rng.shuffle(rest)
 
-    n_val_fill = max(val_quota - n_candidates, 0)
-    n_test_fill = max(test_quota - n_candidates, 0)
+    n_val_fill = 0 if return_fill_to_train else max(val_quota - n_candidates, 0)
+    n_test_fill = 0 if return_fill_to_train else max(test_quota - n_candidates, 0)
     val_fill = rest[:n_val_fill]
     test_fill = rest[n_val_fill : n_val_fill + n_test_fill]
     train = rest[n_val_fill + n_test_fill :]

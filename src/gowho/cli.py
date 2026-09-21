@@ -63,6 +63,7 @@ def cmd_make_splits(cfg) -> None:
         ),
         black_only=cfg.dotted("eval.black_only", True),
         seed=cfg.dotted("split.seed", 0),
+        return_fill_to_train=cfg.dotted("split.return_fill_to_train", False),
     )
 
 
