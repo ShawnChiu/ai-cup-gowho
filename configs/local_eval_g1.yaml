@@ -1,0 +1,5 @@
+inherits: local_eval.yaml
+
+eval:
+  out_dir: data/interim/local_eval_g1
+  gallery_size: 1
