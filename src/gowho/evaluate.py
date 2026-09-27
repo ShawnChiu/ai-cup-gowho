@@ -28,6 +28,7 @@ RANDOM_TOP5 = 5 / 400
 class EvalResult:
     top1: float
     top5: float  # accuracy at the cutoff ``k``, which is 5 under the protocol
+    score: float  # official S_player = mean of e^{-(rank-1)}, 0 if outside top-k
     n_questions: int
     n_candidates: int
     k: int = 5
@@ -41,6 +42,7 @@ class EvalResult:
     def __str__(self) -> str:
         lines = [
             f"Top-1 {self.top1:6.2%}   Top-{self.k} {self.top5:6.2%}   "
+            f"Score {self.score:.4f}   "
             f"(n={self.n_questions}, {self.n_candidates} candidates, "
             f"random Top-{self.k} = {self.random_topk:.2%})"
         ]
@@ -48,7 +50,8 @@ class EvalResult:
             row = self.by_query_size[size]
             lines.append(
                 f"  {size:>2} query games: Top-1 {row['top1']:6.2%}  "
-                f"Top-{self.k} {row['top5']:6.2%}  (n={int(row['n'])})"
+                f"Top-{self.k} {row['top5']:6.2%}  "
+                f"Score {row['score']:.4f}  (n={int(row['n'])})"
             )
         return "\n".join(lines)
 
@@ -83,9 +86,15 @@ def top_k_accuracy(
     hit5 = (ranked == truth_col).any(axis=1)
     hit1 = ranked[:, 0] == truth_col[:, 0]
 
+    # Official score: S_ID(r) = e^{-(r-1)} for rank r in 1..k, else 0
+    matches = ranked == truth_col
+    rank_weights = np.exp(-np.arange(ranked.shape[1]))
+    question_scores = (matches * rank_weights).sum(axis=1)
+
     result = EvalResult(
         top1=float(hit1.mean()),
         top5=float(hit5.mean()),
+        score=float(question_scores.mean()),
         n_questions=len(truth),
         n_candidates=scores.shape[1],
         k=k,
@@ -97,6 +106,7 @@ def top_k_accuracy(
             result.by_query_size[int(size)] = {
                 "top1": float(hit1[mask].mean()),
                 "top5": float(hit5[mask].mean()),
+                "score": float(question_scores[mask].mean()),
                 "n": float(mask.sum()),
             }
     return result

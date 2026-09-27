@@ -3,6 +3,8 @@ import pytest
 
 from gowho.evaluate import RANDOM_TOP5, accuracy_by_group, top_k_accuracy, top_k_table
 
+RANK_WEIGHTS = [1.0, np.exp(-1), np.exp(-2), np.exp(-3), np.exp(-4)]
+
 
 def test_perfect_and_hopeless_scores():
     candidates = np.array([f"p{i}" for i in range(10)])
@@ -11,11 +13,14 @@ def test_perfect_and_hopeless_scores():
     perfect = np.eye(10)
     result = top_k_accuracy(perfect, candidates, truth)
     assert result.top1 == 1.0 and result.top5 == 1.0
+    assert result.score == 1.0
 
     # truth always ranked last
     worst = np.tile(np.arange(10, 0, -1), (10, 1))
     worst[np.arange(10), np.arange(10)] = -1
-    assert top_k_accuracy(worst, candidates, truth).top5 == 0.0
+    result_worst = top_k_accuracy(worst, candidates, truth)
+    assert result_worst.top5 == 0.0
+    assert result_worst.score == 0.0
 
 
 def test_top5_counts_a_hit_anywhere_in_the_top_five():
@@ -27,6 +32,7 @@ def test_top5_counts_a_hit_anywhere_in_the_top_five():
     result = top_k_accuracy(scores, candidates, np.array(["p3"]))
     assert result.top1 == 0.0
     assert result.top5 == 1.0
+    assert result.score == pytest.approx(RANK_WEIGHTS[3])
 
 
 def test_random_scores_land_near_the_random_baseline():
@@ -42,8 +48,11 @@ def test_breakdown_by_query_size():
     scores = np.array([[1.0, 0.0], [0.0, 1.0]])
     result = top_k_accuracy(scores, candidates, np.array(["a", "a"]), query_sizes=np.array([5, 20]))
     assert result.by_query_size[5]["top1"] == 1.0
+    assert result.by_query_size[5]["score"] == 1.0
     assert result.by_query_size[20]["top1"] == 0.0
-    assert "Top-5" in str(result)
+    assert result.by_query_size[20]["score"] == pytest.approx(RANK_WEIGHTS[1])
+    assert result.score == pytest.approx((1.0 + RANK_WEIGHTS[1]) / 2)
+    assert "Score" in str(result)
 
 
 def test_table_is_ordered_and_shaped_for_submission():
@@ -84,6 +93,7 @@ def test_random_baseline_follows_the_candidate_pool():
     full = top_k_accuracy(np.zeros((1, 400)), candidates, np.array(["p0"]))
     assert full.random_topk == RANDOM_TOP5
     assert "random Top-5 = 1.25%" in str(full)
+    assert "Score" in str(full)
 
     small = top_k_accuracy(np.zeros((1, 20)), candidates[:20], np.array(["p0"]))
     assert small.random_topk == pytest.approx(0.25)
