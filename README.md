@@ -50,6 +50,8 @@ Windows 沒有 make，直接用右欄指令，行為完全相同：
 | CNN 候選評分 | — | `python -m gowho.cli cnn-eval --config configs/baseline_cnn.yaml` |
 | 測試 | `make test` | `pytest` |
 
+日常實驗用的完整指令（續跑、TTA、棋力過濾、分數融合、epoch sweep 等）見 [docs/commands.md](docs/commands.md)。
+
 以下逐步說明每一步的產出與該看到的輸出。
 
 ### 步驟 1 — 建環境
