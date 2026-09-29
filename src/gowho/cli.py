@@ -12,6 +12,7 @@ entry module.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import sys
 from pathlib import Path
 
@@ -131,6 +132,55 @@ def _run_ngram(cfg, log) -> tuple[object, np.ndarray, np.ndarray, np.ndarray, st
     return matcher, scores, truth, meta["num_games"].to_numpy(), split
 
 
+def _eval_set_digest(paths: LocalEvalSet) -> str:
+    """Fingerprint the candidate pool and questions a score matrix belongs to.
+
+    Question ids restart at ``q_000000`` in every eval set and the candidates of
+    one split do not change with gallery size, so ids alone cannot tell a
+    ``local_eval_g10`` matrix from a ``local_eval`` one of the same shape.
+    """
+    digest = hashlib.sha256()
+    for path in (paths.candidates_csv, paths.questions_csv):
+        digest.update(path.read_bytes())
+    return digest.hexdigest()
+
+
+def _save_ngram_scores(
+    output: Path, scores: np.ndarray, candidate_ids: np.ndarray, paths: LocalEvalSet
+) -> None:
+    """Save n-gram scores with the row and column ids they were computed for."""
+    question_ids = pd.read_csv(paths.questions_csv, usecols=["question_id"])["question_id"]
+    output.parent.mkdir(parents=True, exist_ok=True)
+    # a file handle keeps np.savez from appending .npz to the configured path
+    with open(output, "wb") as handle:
+        np.savez(
+            handle,
+            scores=scores,
+            question_ids=question_ids.to_numpy(dtype=str),
+            candidate_ids=np.asarray(candidate_ids, dtype=str),
+            eval_digest=np.array(_eval_set_digest(paths)),
+        )
+
+
+def _load_ngram_scores(path: Path, paths: LocalEvalSet, question_ids, candidate_ids) -> np.ndarray:
+    """Load scores saved by ``ngram``, refusing ones from a different eval set."""
+    rerun = "rerun ngram with the same eval.out_dir and eval.run_on as this cnn-eval"
+    saved = np.load(path)
+    if not isinstance(saved, np.lib.npyio.NpzFile):
+        raise SystemExit(f"{path} is a bare score matrix without ids; {rerun}")
+    with saved:
+        missing = {"scores", "question_ids", "candidate_ids", "eval_digest"} - set(saved.files)
+        if missing:
+            raise SystemExit(f"{path} lacks {sorted(missing)}; {rerun}")
+        if str(saved["eval_digest"]) != _eval_set_digest(paths):
+            raise SystemExit(f"{path} was scored on a different eval set; {rerun}")
+        if not np.array_equal(saved["question_ids"], np.asarray(question_ids, dtype=str)):
+            raise SystemExit(f"{path} rows are not this run's questions in order; {rerun}")
+        if not np.array_equal(saved["candidate_ids"], np.asarray(candidate_ids, dtype=str)):
+            raise SystemExit(f"{path} columns are not this run's candidates in order; {rerun}")
+        return saved["scores"]
+
+
 def cmd_ngram(cfg) -> None:
     """Run the opening-ngram baseline against the local eval set."""
     log = get_logger()
@@ -139,8 +189,8 @@ def cmd_ngram(cfg) -> None:
     score_path = cfg.dotted("ensemble.ngram_scores_path", None)
     if score_path is not None:
         output = cfg.get_path("ensemble.ngram_scores_path")
-        output.parent.mkdir(parents=True, exist_ok=True)
-        np.save(output, scores)
+        paths = LocalEvalSet.at(cfg.get_path("eval.out_dir"), split)
+        _save_ngram_scores(output, scores, matcher.candidate_ids, paths)
         log.info("saved n-gram scores to %s", output)
 
     result = top_k_accuracy(scores, matcher.candidate_ids, truth, query_sizes=query_sizes)
@@ -270,7 +320,7 @@ def cmd_cnn_eval(cfg) -> None:
                 f"{ngram_path} missing; run ngram with "
                 "--set ensemble.ngram_scores_path=<path> first"
             )
-        ngram_scores = np.load(ngram_path)
+        ngram_scores = _load_ngram_scores(ngram_path, paths, meta["question_id"], candidate_ids)
         scores = fuse_scores(
             ngram_scores,
             scores,

@@ -137,7 +137,7 @@ CNN 推論時可對同一盤棋抽樣多組 ply，平均 embedding 後再 L2 nor
 開關：
 
 ```text
---set ensemble.ngram_scores_path=runs/ngram_scores.npy
+--set ensemble.ngram_scores_path=runs/ngram_scores.npz
 --set ensemble.ngram_weight=0.5
 --set ensemble.cnn_weight=0.5
 --set ensemble.normalize=true

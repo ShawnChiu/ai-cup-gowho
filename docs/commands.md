@@ -84,7 +84,7 @@ python -m gowho.cli rank-eval --config configs/ngram.yaml
 | `ngram.min_df` | `2` | TF-IDF 最小文件頻率 |
 | `ngram.query_aggregation` | `mean` | 查詢棋譜的聚合方式 |
 | `ngram.csls` / `ngram.csls_k` | `false` / `10` | CSLS 重新計分 |
-| `ensemble.ngram_scores_path` | 未設 | 把分數矩陣存成 `.npy`，給 CNN 融合用 |
+| `ensemble.ngram_scores_path` | 未設 | 把分數矩陣連同題目、候選人 id 與評分集指紋存成 `.npz`，給 CNN 融合用 |
 
 ---
 
@@ -143,14 +143,14 @@ python -m gowho.cli cnn-eval --config configs/baseline_cnn.yaml --set train.chec
 
 ### n-gram + CNN 分數融合
 
-兩步驟，兩邊必須用**同一個評分集與 split**（`eval.out_dir`、`eval.run_on` 要一致）：
+兩步驟，兩邊必須用**同一個評分集與 split**（`eval.out_dir`、`eval.run_on` 要一致），不一致時 `cnn-eval` 會直接報錯：
 
 ```bash
 # 1. 存 n-gram 分數
-python -m gowho.cli ngram --config configs/ngram.yaml --set ensemble.ngram_scores_path=runs/ngram_scores.npy
+python -m gowho.cli ngram --config configs/ngram.yaml --set ensemble.ngram_scores_path=runs/ngram_scores.npz
 
 # 2. CNN 評估時讀進來融合
-python -m gowho.cli cnn-eval --config configs/baseline_cnn.yaml --set run.name=<名稱> --set ensemble.ngram_scores_path=runs/ngram_scores.npy --set ensemble.ngram_weight=0.5 --set ensemble.cnn_weight=0.5
+python -m gowho.cli cnn-eval --config configs/baseline_cnn.yaml --set run.name=<名稱> --set ensemble.ngram_scores_path=runs/ngram_scores.npz --set ensemble.ngram_weight=0.5 --set ensemble.cnn_weight=0.5
 ```
 
 `ensemble.normalize` 預設 `true`，融合前先把兩邊分數標準化。
