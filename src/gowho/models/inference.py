@@ -183,6 +183,10 @@ def encode_sgfs(
             queued_games = i + 1
         if batch:
             flush()
+        elif progress is not None and sgfs:
+            # The last frame filled a batch, so that flush ran before the last
+            # game was counted and reported one short.
+            progress(queued_games)
     finally:
         model.train(was_training)
 

@@ -148,6 +148,25 @@ def test_encoding_does_not_depend_on_batching(cfg):
     np.testing.assert_allclose(averaged, alone_averaged, atol=1e-4)
 
 
+@pytest.mark.parametrize("batch_size", [2, 3])
+def test_encoding_progress_ends_at_every_game(cfg, batch_size):
+    """batch_size=2 leaves a part-filled batch; 3 is filled exactly by the last frame."""
+    model, spec = load_checkpoint(train_model(cfg), torch.device("cpu"))
+    sgfs = [moves_to_sgf(_moves(g)) for g in range(3)]
+    reported = []
+
+    encode_sgfs(
+        model,
+        sgfs,
+        batch_size=batch_size,
+        spec=spec,
+        device=torch.device("cpu"),
+        progress=reported.append,
+    )
+
+    assert reported[-1] == 3
+
+
 def test_encoding_can_return_the_raw_output_the_rank_head_was_trained_on(cfg):
     model, spec = load_checkpoint(train_model(cfg), torch.device("cpu"))
     sgfs = [moves_to_sgf(_moves(g)) for g in range(3)]
