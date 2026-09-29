@@ -188,6 +188,27 @@ def lr_factor(
     return min_factor + (1.0 - min_factor) * 0.5 * (1.0 + math.cos(math.pi * progress))
 
 
+def _unpack_batch(batch, device, use_positions: bool):
+    """Move one GameDataset batch to ``device``.
+
+    Returns (frames, move_positions, player_target, rank_target); the
+    positions are None unless the model uses real move positions, in which
+    case the dataset yields them as the second field.
+    """
+    if use_positions:
+        frames, move_positions, player_target, rank_target = batch
+        move_positions = move_positions.to(device, non_blocking=True)
+    else:
+        frames, player_target, rank_target = batch
+        move_positions = None
+    return (
+        frames.to(device, non_blocking=True),
+        move_positions,
+        player_target.to(device, non_blocking=True),
+        rank_target.to(device, non_blocking=True),
+    )
+
+
 @torch.no_grad()
 def validate(model, loader, device, *, rank_weight: float, amp: bool) -> tuple[float, float]:
     """Mean loss and top-1 accuracy over the held-out games."""
@@ -199,15 +220,9 @@ def validate(model, loader, device, *, rank_weight: float, amp: bool) -> tuple[f
     correct = 0
     seen = 0
     for batch in loader:
-        if model.encoder.use_real_move_positions:
-            frames, move_positions, player_target, rank_target = batch
-            move_positions = move_positions.to(device, non_blocking=True)
-        else:
-            frames, player_target, rank_target = batch
-            move_positions = None
-        frames = frames.to(device, non_blocking=True)
-        player_target = player_target.to(device, non_blocking=True)
-        rank_target = rank_target.to(device, non_blocking=True)
+        frames, move_positions, player_target, rank_target = _unpack_batch(
+            batch, device, model.encoder.use_real_move_positions
+        )
         context = torch.autocast(device_type="cuda", dtype=torch.bfloat16) if amp else nullcontext()
         with context:
             embedding = model.encode(frames, move_positions)
@@ -364,15 +379,9 @@ def train_model(cfg) -> Path:
         shuffle_generator.manual_seed(seed + epoch)
         next_epoch = epoch + 1
         for batch in loader:
-            if model.encoder.use_real_move_positions:
-                frames, move_positions, player_target, rank_target = batch
-                move_positions = move_positions.to(device, non_blocking=True)
-            else:
-                frames, player_target, rank_target = batch
-                move_positions = None
-            frames = frames.to(device, non_blocking=True)
-            player_target = player_target.to(device, non_blocking=True)
-            rank_target = rank_target.to(device, non_blocking=True)
+            frames, move_positions, player_target, rank_target = _unpack_batch(
+                batch, device, model.encoder.use_real_move_positions
+            )
             optimizer.zero_grad(set_to_none=True)
             autocast_context = (
                 torch.autocast(device_type="cuda", dtype=torch.bfloat16)
