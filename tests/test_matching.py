@@ -106,7 +106,26 @@ def test_ngram_score_aggregation_preserves_default_and_supports_votes():
     query = [["(;SZ[19];B[aa])", "(;SZ[19];B[pp])"]]
     np.testing.assert_allclose(matcher.score(query), matcher.score(query, "mean"))
     assert np.argmax(matcher.score(query, "score_mean")) == 0
-    assert np.array_equal(matcher.score(query, "vote"), np.array([[1.0, 1.0]]))
+    assert np.array_equal(np.floor(matcher.score(query, "vote")), np.array([[1.0, 1.0]]))
+
+
+def test_ngram_vote_ties_break_on_similarity_not_column_order():
+    matcher = OpeningNgramMatcher(min_df=1).fit(
+        {
+            "a": ["(;SZ[19];B[aa];W[bb];B[cc])"],
+            "b": ["(;SZ[19];B[pp];W[pq];B[qq])"],
+            "z": ["(;SZ[19];B[pp];W[pq];B[dd];W[de])"],
+        }
+    )
+    # one game votes for "a", the other for "z"; "z" is the closer match overall
+    query = [["(;SZ[19];B[aa];W[bb])", "(;SZ[19];B[pp];W[pq];B[dd];W[de])"]]
+
+    votes = matcher.score(query, "vote")[0]
+    mean = matcher.score(query, "score_mean")[0]
+    assert mean[2] > mean[0]
+    assert list(matcher.candidate_ids[np.argsort(-votes)]) == ["z", "a", "b"]
+    # a vote always outweighs any similarity bonus
+    assert votes[0] > votes[1]
 
 
 def test_ngram_score_rejects_unknown_query_aggregation():

@@ -96,7 +96,9 @@ class OpeningNgramMatcher:
 
         ``mean`` keeps the original pooled-document behavior. ``score_mean``
         averages one score vector per game, while ``vote`` counts each game's
-        top-ranked candidate as one vote.
+        top-ranked candidate as one vote. Vote ties are broken by the
+        ``score_mean`` similarity rather than by column order; the bonus is
+        below one vote, so it never reorders different vote counts.
         """
         if self._matrix is None:
             raise RuntimeError("fit() must be called before score()")
@@ -117,9 +119,12 @@ class OpeningNgramMatcher:
             if start == end:
                 continue
             game_scores = all_game_scores[start:end]
+            mean_scores = game_scores.mean(axis=0)
             if query_aggregation == "score_mean":
-                scores[question_index] = game_scores.mean(axis=0)
+                scores[question_index] = mean_scores
             else:
                 winners = np.argmax(game_scores, axis=1)
-                scores[question_index] = np.bincount(winners, minlength=self._matrix.shape[0])
+                votes = np.bincount(winners, minlength=self._matrix.shape[0])
+                # Cosine is in [0, 1], so the tie-break stays within [0, 0.5].
+                scores[question_index] = votes + 0.5 * np.clip(mean_scores, 0.0, 1.0)
         return scores
