@@ -114,6 +114,22 @@ def _load_resume(
         log.warning(
             "resume: config disagrees with the checkpoint (config, checkpoint): %s", changed
         )
+    # Orientation and ply sampling never touch a weight shape, so nothing else
+    # would notice them change; the checkpoints this run writes would then
+    # record only the new spec, and cnn-eval would treat the whole run as if it
+    # had been trained that way. Keys an older checkpoint lacks are skipped.
+    saved_features = checkpoint.get("features", {})
+    changed_features = {
+        key: (value, saved_features[key])
+        for key, value in FeatureSpec.from_config(cfg).as_dict().items()
+        if key in saved_features and saved_features[key] != value
+    }
+    if changed_features:
+        log.warning(
+            "resume: features disagree with the checkpoint (config, checkpoint): %s;"
+            " checkpoints from this run will record the config's",
+            changed_features,
+        )
     model.load_state_dict(checkpoint["model"])
 
     if "optimizer" in checkpoint:
