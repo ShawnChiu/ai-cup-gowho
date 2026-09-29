@@ -80,7 +80,7 @@ CNN 推論時可對同一盤棋抽樣多組 ply，平均 embedding 後再 L2 nor
 
 ### D4 test-time augmentation
 
-每盤棋的每次 ply 抽樣固定後，對棋盤套用 8 個旋轉／鏡射對稱，平均 8 個 embedding，最後再 L2 normalize。
+每盤棋的每次 ply 抽樣固定後，對棋盤套用 8 個旋轉／鏡射對稱，平均 8 個 embedding，最後再 L2 normalize。只接受以 `features.orientation=random_d4` 訓練的 checkpoint：8 個視角是整個 D4 軌道，`canonical` 模型有 7 個沒看過，`none` 模型則會把開局角落習慣平均掉，其餘 orientation 會直接報錯。
 
 開關：
 
@@ -191,7 +191,7 @@ val/test 原本為了湊足玩家比例，會加入非候選的補額玩家。�
 所有比較都使用官方口徑：val split、400 位候選、每位 gallery 100 盤；使用同一個收斂後 checkpoint，採一次只開一項的消融方式，對照關閉／開啟時的 val Top-1，Top-5 作輔助。
 
 - **多次抽樣平均**：固定 checkpoint，`eval.ply_samples=1` 對 `3`／`5`，比較 val Top-1；不需重訓。
-- **D4 TTA**：固定 checkpoint，`eval.d4_tta=false` 對 `true`，比較 val Top-1；不需重訓，但需 GPU。
+- **D4 TTA**：固定一個 `features.orientation=random_d4` 的 checkpoint，`eval.d4_tta=false` 對 `true`，比較 val Top-1；不需重訓，但需 GPU。
 - **真實手數位置**：各訓練一個 `features.real_move_positions=false` 與 `true` 的收斂 checkpoint，其他 seed／超參數固定，比較 val Top-1。
 - **Attention pooling**：各訓練 `model.sequence_pooling=mean` 與 `attention` 的收斂 checkpoint，其他設定固定，比較 val Top-1。
 - **段位先驗**：固定同一個 CNN checkpoint，`eval.rank_filter=false` 對 `true`，並可測 `eval.rank_tolerance=0`、`1`、`2`，比較 val Top-1。

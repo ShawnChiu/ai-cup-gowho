@@ -167,6 +167,7 @@ def test_game_frames_can_return_the_real_sampled_plies():
 
 
 def test_encoding_d4_tta_averages_eight_symmetries(cfg):
+    cfg["features"]["orientation"] = "random_d4"
     model, spec = load_checkpoint(train_model(cfg), torch.device("cpu"))
     sgf = moves_to_sgf(_moves(0))
 
@@ -189,6 +190,22 @@ def test_encoding_d4_tta_averages_eight_symmetries(cfg):
     assert all(np.array_equal(sampled_plies[0], plies) for plies in sampled_plies)
     assert embedding.shape == (1, 16)
     np.testing.assert_allclose(np.linalg.norm(embedding, axis=1), 1.0, atol=1e-5)
+
+
+@pytest.mark.parametrize("orientation", ["none", "canonical"])
+def test_encoding_d4_tta_refuses_models_not_trained_on_rotations(cfg, orientation):
+    """The eight views are the whole D4 orbit: off-frame for canonical, habit-erasing for none."""
+    cfg["features"]["orientation"] = orientation
+    model, spec = load_checkpoint(train_model(cfg), torch.device("cpu"))
+
+    with pytest.raises(ValueError, match="random_d4"):
+        encode_sgfs(
+            model,
+            [moves_to_sgf(_moves(0))],
+            d4_tta=True,
+            spec=spec,
+            device=torch.device("cpu"),
+        )
 
 
 def test_resume_continues_the_counters_and_the_optimizer(cfg):

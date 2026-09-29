@@ -76,10 +76,21 @@ def encode_sgfs(
     ply draws per game, trading time for a less noisy embedding. ``d4_tta``
     additionally averages the eight fixed board symmetries for every draw.
 
+    ``d4_tta`` is refused unless the checkpoint trained with ``random_d4``.
+    The eight views are the game's whole D4 orbit whatever frame they start
+    from, so under ``canonical`` seven of them are frames the model never saw,
+    and under ``none`` the average is rotation-invariant -- exactly the corner
+    habit that orientation keeps is averaged away.
+
     The model is put in eval mode: with BatchNorm in training mode the
     embeddings would depend on the batch, which is exactly what this promises
     they do not.
     """
+    if d4_tta and spec.orientation != "random_d4":
+        raise ValueError(
+            f"d4_tta needs a checkpoint trained with orientation=random_d4, "
+            f"this one used {spec.orientation!r}"
+        )
     was_training = model.training
     model.eval()
     # Frames are built a batch at a time, not all up front: one frame is

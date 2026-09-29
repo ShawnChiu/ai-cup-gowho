@@ -135,7 +135,7 @@ python -m gowho.cli cnn-eval --config configs/baseline_cnn.yaml --set train.chec
 
 | 設定 | 預設 | 說明 |
 |---|---|---|
-| `eval.d4_tta` | `false` | D4 八向對稱測試時增強 |
+| `eval.d4_tta` | `false` | D4 八向對稱測試時增強，僅限 `random_d4` 訓練的 checkpoint |
 | `eval.ply_samples` | `1` | 每盤取樣幾次平均，時間成正比增加 |
 | `eval.embedding_batch_size` | `32` | 編碼時的 batch 大小 |
 | `eval.rank_filter` | `false` | 依 rank head 預測的棋力過濾候選池 |
