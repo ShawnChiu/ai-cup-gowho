@@ -147,6 +147,19 @@ def test_encoding_does_not_depend_on_batching(cfg):
     np.testing.assert_allclose(averaged, alone_averaged, atol=1e-4)
 
 
+def test_encoding_can_return_the_raw_output_the_rank_head_was_trained_on(cfg):
+    model, spec = load_checkpoint(train_model(cfg), torch.device("cpu"))
+    sgfs = [moves_to_sgf(_moves(g)) for g in range(3)]
+    kwargs = {"spec": spec, "device": torch.device("cpu"), "samples": 2}
+
+    raw = encode_sgfs(model, sgfs, raw=True, **kwargs)
+    unit = encode_sgfs(model, sgfs, **kwargs)
+
+    # LayerNorm output: nowhere near unit length, which is the whole point.
+    assert (np.linalg.norm(raw, axis=1) > 2.0).all()
+    np.testing.assert_allclose(raw / np.linalg.norm(raw, axis=1, keepdims=True), unit, atol=1e-6)
+
+
 def test_game_frames_can_return_the_real_sampled_plies():
     moves = _moves(0)
     spec = FeatureSpec(k_plies=4, opening_moves=8, opening_fraction=0.5)

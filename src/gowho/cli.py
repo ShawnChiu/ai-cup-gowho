@@ -252,7 +252,7 @@ def cmd_cnn_eval(cfg) -> None:
     """Evaluate a trained CNN/Transformer by prototype similarity."""
     import torch
 
-    from .models.inference import encode_sgfs, group_means, load_checkpoint
+    from .models.inference import encode_sgfs, group_means, load_checkpoint, normalize
     from .models.spec import FeatureSpec
     from .utils.device import resolve_device
 
@@ -280,8 +280,10 @@ def cmd_cnn_eval(cfg) -> None:
         "d4_tta": cfg.dotted("eval.d4_tta", False),
     }
 
-    def encode_groups(label: str, sgfs: list[list[str]], colors: list[list[str]]) -> np.ndarray:
-        """One embedding per group, from a single encode over every game.
+    def encode_games(
+        label: str, sgfs: list[list[str]], colors: list[list[str]], *, raw: bool = False
+    ) -> np.ndarray:
+        """One embedding per game, from a single encode over every group.
 
         One call per group would leave a part-filled batch at the end of every
         gallery and question; flattening keeps them all full. Games are seeded
@@ -299,24 +301,28 @@ def cmd_cnn_eval(cfg) -> None:
                 logged = done
 
         log.info("encoding %d %s (%d games)", len(sgfs), label, len(flat_sgfs))
-        embeddings = encode_sgfs(
-            model, flat_sgfs, colors=flat_colors, progress=progress, **encode_kwargs
+        return encode_sgfs(
+            model, flat_sgfs, colors=flat_colors, progress=progress, raw=raw, **encode_kwargs
         )
-        return group_means(embeddings, [len(games) for games in sgfs])
 
     # Encoding the pool is 400 x 100 games x k_plies board forwards, which is
     # tens of minutes even on a GPU, so it reports progress as it goes.
     candidates = pd.read_csv(paths.candidates_csv)
     galleries = list(candidates.groupby("player_id", sort=True))
     candidate_ids = np.array([player_id for player_id, _ in galleries])
-    prototypes = encode_groups(
-        "candidate galleries",
-        [gallery["sgf_content"].tolist() for _, gallery in galleries],
-        [gallery["color"].tolist() for _, gallery in galleries],
+    prototypes = group_means(
+        encode_games(
+            "candidate galleries",
+            [gallery["sgf_content"].tolist() for _, gallery in galleries],
+            [gallery["color"].tolist() for _, gallery in galleries],
+        ),
+        [len(gallery) for _, gallery in galleries],
     )
 
     meta, question_sgfs, question_colors = load_questions(paths.questions_csv)
-    query_embeddings = encode_groups("questions", question_sgfs, question_colors)
+    question_counts = [len(games) for games in question_sgfs]
+    raw_questions = encode_games("questions", question_sgfs, question_colors, raw=True)
+    query_embeddings = group_means(normalize(raw_questions), question_counts)
     scores = query_embeddings @ prototypes.T
     ensemble_path = cfg.dotted("ensemble.ngram_scores_path", None)
     if ensemble_path is not None:
@@ -342,10 +348,11 @@ def cmd_cnn_eval(cfg) -> None:
         store = GameStore.open(cfg.get_path("data.store_dir"))
         player_rank = store.meta.drop_duplicates("player_id").set_index("player_id")["rank_idx"]
         candidate_rank = _ranks_of(player_rank, candidate_ids, "CNN candidates")
+        # The rank head is a linear layer trained on the raw encoder output, so
+        # it gets the raw mean; the unit-length queries are only for cosine.
+        rank_queries = group_means(raw_questions, question_counts, renormalize=False)
         with torch.no_grad():
-            rank_logits = (
-                model.rank_head(torch.from_numpy(query_embeddings).to(device)).cpu().numpy()
-            )
+            rank_logits = model.rank_head(torch.from_numpy(rank_queries).to(device)).cpu().numpy()
         scores = filter_by_rank(
             scores,
             rank_logits,

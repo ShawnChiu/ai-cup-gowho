@@ -50,8 +50,10 @@ def normalize(matrix: np.ndarray) -> np.ndarray:
     return matrix / np.linalg.norm(matrix, axis=1, keepdims=True).clip(min=1e-12)
 
 
-def group_means(embeddings: np.ndarray, counts: Sequence[int]) -> np.ndarray:
-    """Mean of each consecutive run of ``counts[i]`` rows, then re-normalized.
+def group_means(
+    embeddings: np.ndarray, counts: Sequence[int], *, renormalize: bool = True
+) -> np.ndarray:
+    """Mean of each consecutive run of ``counts[i]`` rows, re-normalized by default.
 
     This is how a flat ``encode_sgfs`` call over many galleries or questions is
     folded back into one vector per group: encoding the games in one call keeps
@@ -61,7 +63,8 @@ def group_means(embeddings: np.ndarray, counts: Sequence[int]) -> np.ndarray:
     bounds = np.concatenate([[0], np.cumsum(counts)])
     if bounds[-1] != len(embeddings):
         raise ValueError(f"{len(embeddings)} embeddings do not split into {counts.sum()}")
-    return normalize(np.stack([embeddings[a:b].mean(axis=0) for a, b in zip(bounds, bounds[1:])]))
+    means = np.stack([embeddings[a:b].mean(axis=0) for a, b in zip(bounds, bounds[1:])])
+    return normalize(means) if renormalize else means
 
 
 def _game_seed(sgf: str, seed: int) -> int:
@@ -83,8 +86,9 @@ def encode_sgfs(
     seed: int = 0,
     d4_tta: bool = False,
     progress: Callable[[int], None] | None = None,
+    raw: bool = False,
 ) -> np.ndarray:
-    """Encode games and return one normalized embedding per game.
+    """Encode games and return one embedding per game, L2-normalized unless ``raw``.
 
     ``colors`` is the seat the player held in each game; ``None`` means black
     throughout, which is what the competition's candidate pool and questions
@@ -97,6 +101,11 @@ def encode_sgfs(
     additionally averages the eight fixed board symmetries for every draw.
     ``progress``, if given, is called after every forward batch with the number
     of games encoded so far.
+
+    ``raw=True`` returns the encoder's raw output instead (still averaged over
+    draws). That is what the rank head was trained on: it is a plain linear
+    layer over the LayerNorm output, whose norm is about sqrt(embedding_dim), so
+    feeding it unit vectors shrinks every logit but the bias.
 
     ``d4_tta`` is refused unless the checkpoint trained with ``random_d4``.
     The eight views are the game's whole D4 orbit whatever frame they start
@@ -184,4 +193,4 @@ def encode_sgfs(
     draws_per_game = samples * (8 if d4_tta else 1)
     if draws_per_game > 1:
         embeddings = embeddings.reshape(len(sgfs), draws_per_game, -1).mean(axis=1)
-    return normalize(embeddings)
+    return embeddings if raw else normalize(embeddings)
