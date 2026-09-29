@@ -11,6 +11,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from gowho.data import RANKS, GameStore  # noqa: E402
+from gowho.features import num_channels  # noqa: E402
 from gowho.models.dataset import GameDataset  # noqa: E402
 from gowho.models.inference import encode_sgfs, load_checkpoint  # noqa: E402
 from gowho.models.spec import FeatureSpec, game_frames  # noqa: E402
@@ -173,7 +174,7 @@ def test_game_frames_can_return_the_real_sampled_plies():
         return_plies=True,
     )
 
-    assert frames.shape == (4, 16, 19, 19)
+    assert frames.shape == (4, num_channels(spec.history_planes), 19, 19)
     assert plies.shape == (4,)
     assert (plies % 2 == 0).all()
     assert (plies >= 0).all() and (plies < len(moves)).all()
