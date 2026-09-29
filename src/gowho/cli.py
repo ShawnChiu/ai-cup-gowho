@@ -252,7 +252,7 @@ def cmd_cnn_eval(cfg) -> None:
     """Evaluate a trained CNN/Transformer by prototype similarity."""
     import torch
 
-    from .models.inference import encode_sgfs, load_checkpoint
+    from .models.inference import encode_sgfs, group_means, load_checkpoint
     from .models.spec import FeatureSpec
     from .utils.device import resolve_device
 
@@ -280,35 +280,43 @@ def cmd_cnn_eval(cfg) -> None:
         "d4_tta": cfg.dotted("eval.d4_tta", False),
     }
 
+    def encode_groups(label: str, sgfs: list[list[str]], colors: list[list[str]]) -> np.ndarray:
+        """One embedding per group, from a single encode over every game.
+
+        One call per group would leave a part-filled batch at the end of every
+        gallery and question; flattening keeps them all full. Games are seeded
+        from their own contents, so the result does not depend on the batching.
+        """
+        flat_sgfs = [sgf for games in sgfs for sgf in games]
+        flat_colors = [color for games in colors for color in games]
+        step = max(len(flat_sgfs) // 10, 1)
+        logged = 0
+
+        def progress(done: int) -> None:
+            nonlocal logged
+            if done - logged >= step or done == len(flat_sgfs):
+                log.info("  %s: %d/%d games", label, done, len(flat_sgfs))
+                logged = done
+
+        log.info("encoding %d %s (%d games)", len(sgfs), label, len(flat_sgfs))
+        embeddings = encode_sgfs(
+            model, flat_sgfs, colors=flat_colors, progress=progress, **encode_kwargs
+        )
+        return group_means(embeddings, [len(games) for games in sgfs])
+
     # Encoding the pool is 400 x 100 games x k_plies board forwards, which is
     # tens of minutes even on a GPU, so it reports progress as it goes.
     candidates = pd.read_csv(paths.candidates_csv)
     galleries = list(candidates.groupby("player_id", sort=True))
     candidate_ids = np.array([player_id for player_id, _ in galleries])
-    log.info("encoding %d candidate galleries", len(galleries))
-    prototypes = []
-    for done, (_, gallery) in enumerate(galleries, start=1):
-        embeddings = encode_sgfs(
-            model,
-            gallery["sgf_content"].tolist(),
-            colors=gallery["color"].tolist(),
-            **encode_kwargs,
-        )
-        prototypes.append(embeddings.mean(axis=0))
-        if done % 25 == 0 or done == len(galleries):
-            log.info("  candidates %d/%d", done, len(galleries))
-    prototypes = np.asarray(prototypes)
-    prototypes /= np.linalg.norm(prototypes, axis=1, keepdims=True).clip(min=1e-12)
+    prototypes = encode_groups(
+        "candidate galleries",
+        [gallery["sgf_content"].tolist() for _, gallery in galleries],
+        [gallery["color"].tolist() for _, gallery in galleries],
+    )
 
     meta, question_sgfs, question_colors = load_questions(paths.questions_csv)
-    log.info("encoding %d questions", len(question_sgfs))
-    queries = []
-    for done, (sgfs, colors) in enumerate(zip(question_sgfs, question_colors), start=1):
-        queries.append(encode_sgfs(model, sgfs, colors=colors, **encode_kwargs).mean(axis=0))
-        if done % 50 == 0 or done == len(question_sgfs):
-            log.info("  questions %d/%d", done, len(question_sgfs))
-    query_embeddings = np.asarray(queries)
-    query_embeddings /= np.linalg.norm(query_embeddings, axis=1, keepdims=True).clip(min=1e-12)
+    query_embeddings = encode_groups("questions", question_sgfs, question_colors)
     scores = query_embeddings @ prototypes.T
     ensemble_path = cfg.dotted("ensemble.ngram_scores_path", None)
     if ensemble_path is not None:

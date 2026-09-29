@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 
 import numpy as np
@@ -45,6 +45,25 @@ def _is_black(color) -> bool:
     return normalized == "B"
 
 
+def normalize(matrix: np.ndarray) -> np.ndarray:
+    """Scale every row to unit length."""
+    return matrix / np.linalg.norm(matrix, axis=1, keepdims=True).clip(min=1e-12)
+
+
+def group_means(embeddings: np.ndarray, counts: Sequence[int]) -> np.ndarray:
+    """Mean of each consecutive run of ``counts[i]`` rows, then re-normalized.
+
+    This is how a flat ``encode_sgfs`` call over many galleries or questions is
+    folded back into one vector per group: encoding the games in one call keeps
+    every batch full, where one call per group leaves a ragged tail each time.
+    """
+    counts = np.asarray(counts)
+    bounds = np.concatenate([[0], np.cumsum(counts)])
+    if bounds[-1] != len(embeddings):
+        raise ValueError(f"{len(embeddings)} embeddings do not split into {counts.sum()}")
+    return normalize(np.stack([embeddings[a:b].mean(axis=0) for a, b in zip(bounds, bounds[1:])]))
+
+
 def _game_seed(sgf: str, seed: int) -> int:
     """A seed that depends only on the game itself, not on where it was called from."""
     digest = hashlib.blake2b(sgf.encode("utf-8"), digest_size=8).digest()
@@ -63,6 +82,7 @@ def encode_sgfs(
     samples: int = 1,
     seed: int = 0,
     d4_tta: bool = False,
+    progress: Callable[[int], None] | None = None,
 ) -> np.ndarray:
     """Encode games and return one normalized embedding per game.
 
@@ -75,6 +95,8 @@ def encode_sgfs(
     two evaluation runs compare like with like. ``samples`` averages several
     ply draws per game, trading time for a less noisy embedding. ``d4_tta``
     additionally averages the eight fixed board symmetries for every draw.
+    ``progress``, if given, is called after every forward batch with the number
+    of games encoded so far.
 
     ``d4_tta`` is refused unless the checkpoint trained with ``random_d4``.
     The eight views are the game's whole D4 orbit whatever frame they start
@@ -100,6 +122,9 @@ def encode_sgfs(
     batch: list[np.ndarray] = []
     position_batch: list[np.ndarray] = []
     use_real_move_positions = model.encoder.use_real_move_positions
+    # Games whose every frame has been queued; all of them are encoded once the
+    # next flush returns, which is what ``progress`` reports.
+    queued_games = 0
 
     def flush() -> None:
         stacked = torch.from_numpy(np.stack(batch)).to(device)
@@ -109,6 +134,8 @@ def encode_sgfs(
         outputs.append(model.encode(stacked, positions).cpu().numpy())
         batch.clear()
         position_batch.clear()
+        if progress is not None:
+            progress(queued_games)
 
     try:
         for i, sgf in enumerate(sgfs):
@@ -144,6 +171,7 @@ def encode_sgfs(
                     batch.append(frames)
                     if len(batch) == batch_size:
                         flush()
+            queued_games = i + 1
         if batch:
             flush()
     finally:
@@ -156,5 +184,4 @@ def encode_sgfs(
     draws_per_game = samples * (8 if d4_tta else 1)
     if draws_per_game > 1:
         embeddings = embeddings.reshape(len(sgfs), draws_per_game, -1).mean(axis=1)
-    norms = np.linalg.norm(embeddings, axis=1, keepdims=True).clip(min=1e-12)
-    return embeddings / norms
+    return normalize(embeddings)

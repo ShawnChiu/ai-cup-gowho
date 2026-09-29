@@ -40,7 +40,7 @@ import torch
 
 from gowho.evaluate import top_k_accuracy
 from gowho.localeval import LocalEvalSet, load_questions
-from gowho.models.inference import encode_sgfs, load_checkpoint
+from gowho.models.inference import encode_sgfs, group_means, load_checkpoint, normalize
 from gowho.utils.device import resolve_device
 from gowho.utils.logging import get_logger, setup_logging
 
@@ -108,18 +108,6 @@ def load_query(eval_dir: Path, split: str) -> tuple[pd.DataFrame, list[str], lis
     sgfs = [sgf for games in question_sgfs for sgf in games]
     colors = [color for games in question_colors for color in games]
     return meta, sgfs, colors, np.array([len(games) for games in question_sgfs])
-
-
-def normalize(matrix: np.ndarray) -> np.ndarray:
-    return matrix / np.linalg.norm(matrix, axis=1, keepdims=True).clip(min=1e-12)
-
-
-def group_means(embeddings: np.ndarray, counts: np.ndarray) -> np.ndarray:
-    """Mean of each consecutive run of ``counts[i]`` rows, then re-normalized."""
-    bounds = np.concatenate([[0], np.cumsum(counts)])
-    if bounds[-1] != len(embeddings):
-        raise ValueError(f"{len(embeddings)} embeddings do not split into {counts.sum()}")
-    return normalize(np.stack([embeddings[a:b].mean(axis=0) for a, b in zip(bounds, bounds[1:])]))
 
 
 def main() -> int:
