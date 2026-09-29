@@ -71,7 +71,10 @@ def pick_checkpoints(run_dir: Path) -> list[tuple[int, int, Path]]:
     final = run_dir / "final.pt"
     if final.exists():
         # The last epoch ends mid-interval, so its exact weights only exist here.
-        saved[int(torch.load(final, map_location="cpu", weights_only=True)["step"])] = final
+        # mmap leaves the tensors (weights plus AdamW moments) on disk: only the
+        # step is needed now, and load_checkpoint reads the weights later.
+        step = torch.load(final, map_location="cpu", weights_only=True, mmap=True)["step"]
+        saved[int(step)] = final
     if not saved:
         raise SystemExit(f"no checkpoints under {run_dir}")
 
