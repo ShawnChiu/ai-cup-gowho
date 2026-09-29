@@ -22,19 +22,22 @@ from .spec import FeatureSpec
 
 
 def _model_kwargs(cfg) -> dict:
+    # Shapes the data dictates come from FeatureSpec, so a default changed
+    # there cannot leave the model expecting different inputs.
+    spec = FeatureSpec.from_config(cfg)
     return {
-        "in_channels": num_channels(cfg.dotted("features.history_planes", 4)),
+        "in_channels": num_channels(spec.history_planes),
         "embedding_dim": cfg.dotted("model.embedding_dim", 256),
         "cnn_channels": cfg.dotted("model.cnn_channels", 128),
         "cnn_blocks": cfg.dotted("model.cnn_blocks", 8),
         "transformer_layers": cfg.dotted("model.transformer_layers", 4),
         "transformer_heads": cfg.dotted("model.transformer_heads", 8),
         "transformer_ffn": cfg.dotted("model.transformer_ffn", 1024),
-        "max_plies": cfg.dotted("features.k_plies", 32),
+        "max_plies": spec.k_plies,
         "dropout": cfg.dotted("model.dropout", 0.1),
         "arcface_scale": cfg.dotted("model.arcface_scale", 32.0),
         "arcface_margin": cfg.dotted("model.arcface_margin", 0.2),
-        "use_real_move_positions": cfg.dotted("features.real_move_positions", False),
+        "use_real_move_positions": spec.real_move_positions,
         "sequence_pooling": cfg.dotted("model.sequence_pooling", "mean"),
     }
 
