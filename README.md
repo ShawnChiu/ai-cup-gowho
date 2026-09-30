@@ -321,10 +321,11 @@ tests/
 
 排版約定
 
-- 中文與英文之間留一個半形空格。
-- 標點符號使用全形。
+- 遵守[盤古之白](https://github.com/vinta/pangu.js)的規則：中日韓文字與英文字母、數字、符號之間加一個半形空格。
 
 協作約定
 
+- Commit 訊息遵守 [Conventional Commits](https://www.conventionalcommits.org/zh-hant/v1.0.0/)，內容用精簡的中文，例如 `feat(scripts): 新增 fusion_sweep 一次掃融合權重`。
+- 分支依用途命名為 `feat/...`、`fix/...`、`docs/...`、`refactor/...` 等，前綴與 commit type 一致。
 - 發 PR 時請在 Reviewers 指定對應的隊友。
-- 每個 PR 都要寫清楚 description(可請 AI 協助撰寫),不要留空。
+- 每個 PR 都要用中文寫清楚描述，不要留空。
