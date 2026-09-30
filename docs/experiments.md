@@ -145,7 +145,7 @@ CNN 推論時可對同一盤棋抽樣多組 ply，平均 embedding 後再 L2 nor
 
 預設值：未指定 `ensemble.ngram_scores_path` 時不融合；權重是 `0.5`／`0.5`，`normalize=true`。修改檔案：`src/gowho/matching.py`、`src/gowho/cli.py`、`tests/test_matching.py`。不需要重新訓練，但最終融合需要 GPU CNN score matrix。
 
-驗證狀態：n-gram 單獨排名前後仍為 Top-1 92.25%、Top-5 97.50%，因本批沒有改 n-gram scoring；n-gram + CNN 最終融合排名待 GPU 驗證。
+驗證狀態：n-gram 單獨排名前後仍為 Top-1 92.25%、Top-5 97.50%，因本批沒有改 n-gram scoring；n-gram + CNN 融合已在 2026-09-30 用 `scripts/fusion_sweep.py` 驗證：權重 0.10 時 g100 big Top-1 94.20% → 96.40%，gallery 30 以下幾乎沒有增益，詳見 [results.md](results.md)。
 
 ### 補額玩家還給訓練集
 
