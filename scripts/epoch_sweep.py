@@ -100,6 +100,32 @@ def load_gallery(eval_dir: Path, split: str) -> tuple[np.ndarray, list[str], lis
     return ids, sgfs, colors, sizes.pop()
 
 
+def load_galleries(eval_dirs: list[Path], split: str) -> dict[Path, tuple]:
+    """``load_gallery`` for each eval set, keyed by its directory."""
+    names = [eval_dir.name for eval_dir in eval_dirs]
+    if len(set(names)) != len(names):
+        raise SystemExit(f"eval sets need distinct directory names, got {names}")
+    return {eval_dir: load_gallery(eval_dir, split) for eval_dir in eval_dirs}
+
+
+def shared_source(galleries: dict[Path, tuple]) -> Path:
+    """The eval set with the largest gallery, checked to contain every other one.
+
+    The whole point of encoding once: every smaller gallery must be a prefix of the largest.
+    """
+    source = max(galleries, key=lambda eval_dir: galleries[eval_dir][3])
+    ids_full, gallery_sgfs, _, size_full = galleries[source]
+    for eval_dir, (ids, sgfs, _, size) in galleries.items():
+        if not np.array_equal(ids_full, ids):
+            raise SystemExit(f"{eval_dir} and {source} hold different candidates")
+        prefix = [sgf for start in range(0, len(gallery_sgfs), size_full) for sgf in gallery_sgfs[start : start + size]]
+        if prefix != sgfs:
+            raise SystemExit(
+                f"{eval_dir} is not a prefix of {source}; rebuild both with the same seed, or encode them separately"
+            )
+    return source
+
+
 def load_query(eval_dir: Path, split: str) -> tuple[pd.DataFrame, list[str], list[str], np.ndarray]:
     """Question metadata plus the flat game list, with per-question game counts."""
     paths = LocalEvalSet.at(eval_dir, split)
@@ -135,21 +161,8 @@ def main() -> int:
     out_path = args.out or args.run / f"epoch_sweep_{args.split}.csv"
     device = resolve_device("auto")
 
-    names = [eval_dir.name for eval_dir in args.eval_dirs]
-    if len(set(names)) != len(names):
-        raise SystemExit(f"eval sets need distinct directory names, got {names}")
-    galleries = {eval_dir: load_gallery(eval_dir, args.split) for eval_dir in args.eval_dirs}
-    source = max(galleries, key=lambda eval_dir: galleries[eval_dir][3])
-    ids_full, gallery_sgfs, gallery_colors, size_full = galleries[source]
-    # The whole point of encoding once: every smaller gallery must be a prefix of the largest.
-    for eval_dir, (ids, sgfs, _, size) in galleries.items():
-        if not np.array_equal(ids_full, ids):
-            raise SystemExit(f"{eval_dir} and {source} hold different candidates")
-        prefix = [sgf for start in range(0, len(gallery_sgfs), size_full) for sgf in gallery_sgfs[start : start + size]]
-        if prefix != sgfs:
-            raise SystemExit(
-                f"{eval_dir} is not a prefix of {source}; rebuild both with the same seed, or encode them separately"
-            )
+    galleries = load_galleries(args.eval_dirs, args.split)
+    ids_full, gallery_sgfs, gallery_colors, size_full = galleries[shared_source(galleries)]
 
     gallery_sizes = {eval_dir.name: galleries[eval_dir][3] for eval_dir in args.eval_dirs}
     queries = {eval_dir.name: load_query(eval_dir, args.split) for eval_dir in args.eval_dirs}
