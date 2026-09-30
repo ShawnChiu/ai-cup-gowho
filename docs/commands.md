@@ -159,18 +159,23 @@ python -m gowho.cli cnn-eval --config configs/baseline_cnn.yaml --set run.name=<
 
 ## 5. Epoch sweep
 
-對一次訓練的每個 epoch checkpoint，掃 gallery {100, 30} × 查詢盤數 {5, 10, 15, 20}，
-輸出一份 CSV。需要先建好 gallery 30 的評分集（見第 1 節）。
+對一次訓練的每個 epoch checkpoint，掃評分集（gallery 大小）× 查詢盤數 {5, 10, 15, 20}，
+輸出一份 CSV。預設掃 gallery 100 與 30，需要先建好 gallery 30 的評分集（見第 1 節）。
+
+`--eval-dirs` 可一次給多個評分集：只編碼 gallery 最大的那份，其餘必須是它的前綴
+（同一個 seed 建出來的就是），每多一個評分集只多編碼它自己的查詢題。
 
 ```bash
 python scripts/epoch_sweep.py --run runs/<名稱>
 
 # 只掃部分 epoch、指定輸出
 python scripts/epoch_sweep.py --run runs/<名稱> --epochs 3 5 10 --out runs/<名稱>/sweep.csv
+
+# 一次掃多個 gallery 大小
+python scripts/epoch_sweep.py --run runs/<名稱> --eval-dirs data/interim/local_eval data/interim/local_eval_g30 data/interim/local_eval_g10 data/interim/local_eval_g1
 ```
 
-其他參數：`--eval-dir`、`--eval-dir-small`、`--gallery-full`、`--gallery-small`、`--split`、
-`--batch-size`、`--ply-samples`、`--seed`。
+其他參數：`--split`、`--batch-size`、`--ply-samples`、`--seed`。
 
 ---
 

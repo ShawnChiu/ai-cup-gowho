@@ -4,23 +4,26 @@
 improving", which is the question that decides whether the next run needs more
 epochs or a different model. It sweeps four knobs at once:
 
-    epoch 1..10  x  gallery {30, 100}  x  query games {5, 10, 15, 20}  x  Top-{1,5}
+    epoch 1..10  x  eval set (gallery size)  x  query games {5, 10, 15, 20}  x  Top-{1,5}
 
-and writes one tidy row per (epoch, gallery, query size) to a CSV.
+and writes one tidy row per (epoch, eval set, query size) to a CSV.
 
 Two things make the sweep affordable. First, the knobs are all *downstream* of
 the embeddings, so a checkpoint is encoded once and every cell is re-sliced from
 the same vectors. Second, `make-eval` draws the gallery by shuffling each
-player's games and taking a prefix, so the gallery-30 pool is exactly the first
-30 rows of the gallery-100 pool -- the script asserts this rather than assuming
-it -- and both prototypes come out of a single 40,000-game encode. The question
-sets do differ between the two (the leftover query pool is larger at gallery 30),
-so those are encoded separately.
+player's games and taking a prefix, so every smaller gallery is exactly the first
+N rows of the largest one -- the script asserts this rather than assuming it --
+and every prototype comes out of a single 40,000-game encode. The question sets
+do differ between eval sets (the leftover query pool grows as the gallery
+shrinks), so each is encoded separately.
 
-Per checkpoint that is ~50,000 game encodes, a few minutes on a GPU. Results are
-flushed after every checkpoint, so an interrupted sweep keeps what it finished.
+With the default two sets that is ~50,000 game encodes per checkpoint, a few
+minutes on a GPU; each extra set adds only its questions. Results are flushed
+after every checkpoint, so an interrupted sweep keeps what it finished.
 
     python scripts/epoch_sweep.py --run runs/cnn_10ep
+    python scripts/epoch_sweep.py --run runs/cnn_10ep --eval-dirs data/interim/local_eval \
+        data/interim/local_eval_g30 data/interim/local_eval_g10 data/interim/local_eval_g1
 
 Checkpoints land every `checkpoint_every_steps`, which does not divide evenly
 into an epoch, so each epoch is represented by the nearest saved step -- under 2%
@@ -44,8 +47,7 @@ from gowho.models.inference import encode_sgfs, group_means, load_checkpoint, no
 from gowho.utils.device import resolve_device
 from gowho.utils.logging import get_logger, setup_logging
 
-DEFAULT_GALLERY_FULL = 100
-DEFAULT_GALLERY_SMALL = 30
+DEFAULT_EVAL_DIRS = [Path("data/interim/local_eval"), Path("data/interim/local_eval_g30")]
 
 
 def epoch_boundaries(log_path: Path) -> dict[int, int]:
@@ -113,10 +115,13 @@ def load_query(eval_dir: Path, split: str) -> tuple[pd.DataFrame, list[str], lis
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", type=Path, default=Path("runs/cnn_10ep"))
-    parser.add_argument("--eval-dir", type=Path, default=Path("data/interim/local_eval"))
-    parser.add_argument("--eval-dir-small", type=Path, default=Path("data/interim/local_eval_g30"))
-    parser.add_argument("--gallery-full", type=int, default=DEFAULT_GALLERY_FULL)
-    parser.add_argument("--gallery-small", type=int, default=DEFAULT_GALLERY_SMALL)
+    parser.add_argument(
+        "--eval-dirs",
+        type=Path,
+        nargs="+",
+        default=DEFAULT_EVAL_DIRS,
+        help="eval sets to score; the largest gallery is encoded, the rest must be its prefixes",
+    )
     parser.add_argument("--split", default="val")
     parser.add_argument("--out", type=Path, default=None)
     parser.add_argument("--batch-size", type=int, default=64)
@@ -130,27 +135,24 @@ def main() -> int:
     out_path = args.out or args.run / f"epoch_sweep_{args.split}.csv"
     device = resolve_device("auto")
 
-    GALLERY_FULL = args.gallery_full
-    GALLERY_SMALL = args.gallery_small
+    names = [eval_dir.name for eval_dir in args.eval_dirs]
+    if len(set(names)) != len(names):
+        raise SystemExit(f"eval sets need distinct directory names, got {names}")
+    galleries = {eval_dir: load_gallery(eval_dir, args.split) for eval_dir in args.eval_dirs}
+    source = max(galleries, key=lambda eval_dir: galleries[eval_dir][3])
+    ids_full, gallery_sgfs, gallery_colors, size_full = galleries[source]
+    # The whole point of encoding once: every smaller gallery must be a prefix of the largest.
+    for eval_dir, (ids, sgfs, _, size) in galleries.items():
+        if not np.array_equal(ids_full, ids):
+            raise SystemExit(f"{eval_dir} and {source} hold different candidates")
+        prefix = [sgf for start in range(0, len(gallery_sgfs), size_full) for sgf in gallery_sgfs[start : start + size]]
+        if prefix != sgfs:
+            raise SystemExit(
+                f"{eval_dir} is not a prefix of {source}; rebuild both with the same seed, or encode them separately"
+            )
 
-    ids_full, gallery_sgfs, gallery_colors, size_full = load_gallery(args.eval_dir, args.split)
-    ids_small, small_sgfs, _, size_small = load_gallery(args.eval_dir_small, args.split)
-    if size_full != GALLERY_FULL or size_small != GALLERY_SMALL:
-        raise SystemExit(f"expected galleries of {GALLERY_FULL}/{GALLERY_SMALL}, got {size_full}/{size_small}")
-    if not np.array_equal(ids_full, ids_small):
-        raise SystemExit("the two eval sets hold different candidates")
-    # The whole point of encoding once: gallery 30 must be a prefix of gallery 100.
-    prefix = [sgf for start in range(0, len(gallery_sgfs), size_full) for sgf in gallery_sgfs[start : start + size_small]]
-    if prefix != small_sgfs:
-        raise SystemExit(
-            f"{args.eval_dir_small} is not a prefix of {args.eval_dir}; "
-            "rebuild both with the same seed, or encode them separately"
-        )
-
-    queries = {
-        GALLERY_FULL: load_query(args.eval_dir, args.split),
-        GALLERY_SMALL: load_query(args.eval_dir_small, args.split),
-    }
+    gallery_sizes = {eval_dir.name: galleries[eval_dir][3] for eval_dir in args.eval_dirs}
+    queries = {eval_dir.name: load_query(eval_dir, args.split) for eval_dir in args.eval_dirs}
     checkpoints = pick_checkpoints(args.run)
     if args.epochs:
         checkpoints = [c for c in checkpoints if c[0] in set(args.epochs)]
@@ -175,12 +177,10 @@ def main() -> int:
 
         gallery = encode_sgfs(model, gallery_sgfs, colors=gallery_colors, **encode_kwargs)
         gallery = gallery.reshape(len(ids_full), size_full, -1)
-        prototypes = {
-            GALLERY_FULL: normalize(gallery.mean(axis=1)),
-            GALLERY_SMALL: normalize(gallery[:, :size_small].mean(axis=1)),
-        }
+        prototypes = {size: normalize(gallery[:, :size].mean(axis=1)) for size in set(gallery_sizes.values())}
 
-        for gallery_size, (meta, sgfs, colors, counts) in queries.items():
+        for name, (meta, sgfs, colors, counts) in queries.items():
+            gallery_size = gallery_sizes[name]
             embeddings = group_means(encode_sgfs(model, sgfs, colors=colors, **encode_kwargs), counts)
             scores = embeddings @ prototypes[gallery_size].T
             sizes = meta["num_games"].to_numpy()
@@ -190,6 +190,7 @@ def main() -> int:
                     {
                         "epoch": epoch,
                         "step": step,
+                        "eval_set": name,
                         "gallery": gallery_size,
                         "query_games": query_size,
                         "top1": cell["top1"],
@@ -198,7 +199,7 @@ def main() -> int:
                         "n": int(cell["n"]),
                     }
                 )
-            log.info("epoch %d gallery %d: %s", epoch, gallery_size, result)
+            log.info("epoch %d %s (gallery %d): %s", epoch, name, gallery_size, result)
 
         pd.DataFrame(rows).to_csv(out_path, index=False)
         log.info("epoch %d (step %d) done in %.1f min -> %s", epoch, step, (time.time() - started) / 60, out_path)
