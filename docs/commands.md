@@ -155,6 +155,20 @@ python -m gowho.cli cnn-eval --config configs/baseline_cnn.yaml --set run.name=<
 
 `ensemble.normalize` 預設 `true`，融合前先把兩邊分數標準化。
 
+要一次比較多組權重，用 `scripts/fusion_sweep.py`。它把 CNN 與 n-gram 的分數矩陣各算一次，
+在記憶體裡掃 評分集 × `ngram_weight`（`cnn_weight = 1 - ngram_weight`）× 查詢盤數，
+不必先存 `.npz`。`ngram_weight` 為 0 和 1 時就是兩個單一模型，可以拿來對照 `results.md`。
+
+```bash
+# 預設：epoch 7 checkpoint、全部 8 個評分集、12 組權重
+python scripts/fusion_sweep.py --out runs/cnn_10ep/fusion_sweep/val.csv
+
+# 指定 checkpoint、評分集與權重
+python scripts/fusion_sweep.py --checkpoint runs/<名稱>/final.pt --eval-dirs data/interim/local_eval_g100_big data/interim/local_eval_g30_big --weights 0 0.1 0.2 0.3
+```
+
+其他參數：`--ngram-config`、`--split`、`--batch-size`、`--ply-samples`、`--seed`。
+
 ---
 
 ## 5. Epoch sweep
