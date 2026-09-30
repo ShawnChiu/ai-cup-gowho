@@ -51,6 +51,7 @@ Windows 沒有 make，直接用右欄指令，行為完全相同：
 | 測試 | `make test` | `pytest` |
 
 日常實驗用的完整指令（續跑、TTA、棋力過濾、分數融合、epoch sweep 等）見 [docs/commands.md](docs/commands.md)。
+目前 CNN 各 epoch 在不同 gallery 大小下的評估結果見 [docs/results.md](docs/results.md)。
 
 以下逐步說明每一步的產出與該看到的輸出。
 
