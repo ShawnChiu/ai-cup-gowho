@@ -20,7 +20,7 @@ import numpy as np
 import pandas as pd
 
 from .data import META_FILE, RANKS, GameStore, build_store
-from .evaluate import accuracy_by_group, top_k_accuracy
+from .evaluate import accuracy_by_group, retrieval_loss, top_k_accuracy
 from .localeval import LocalEvalSet, build_local_eval, load_questions
 from .splits import build_splits, load_splits, players_in
 from .utils.config import load_config
@@ -323,7 +323,7 @@ def cmd_cnn_eval(cfg) -> None:
     question_counts = [len(games) for games in question_sgfs]
     raw_questions = encode_games("questions", question_sgfs, question_colors, raw=True)
     query_embeddings = group_means(normalize(raw_questions), question_counts)
-    scores = query_embeddings @ prototypes.T
+    scores = cosine_scores = query_embeddings @ prototypes.T
     ensemble_path = cfg.dotted("ensemble.ngram_scores_path", None)
     if ensemble_path is not None:
         from .matching import fuse_scores
@@ -361,11 +361,15 @@ def cmd_cnn_eval(cfg) -> None:
         )
     answers = pd.read_csv(paths.answers_csv)
     truth = answers.set_index("question_id").loc[meta["question_id"], "player_id"].to_numpy()
+    # The loss is always the plain CNN's: fused z-scores and filtered -inf
+    # entries have no scale a softmax could be taken over.
+    loss = retrieval_loss(cosine_scores, candidate_ids, truth, model.identity_head.scale)
     result = top_k_accuracy(
         scores,
         candidate_ids,
         truth,
         query_sizes=meta["num_games"].to_numpy(),
+        loss=loss,
     )
     log.info("CNN/Transformer prototype evaluation [%s split]\n%s", split, result)
 

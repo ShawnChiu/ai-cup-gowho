@@ -4,9 +4,11 @@
 improving", which is the question that decides whether the next run needs more
 epochs or a different model. It sweeps four knobs at once:
 
-    epoch 1..10  x  eval set (gallery size)  x  query games {5, 10, 15, 20}  x  Top-{1,5}
+    epoch 1..10  x  eval set (gallery size)  x  query games {5, 10, 15, 20}  x  Top-{1,5}, loss
 
-and writes one tidy row per (epoch, eval set, query size) to a CSV.
+and writes one tidy row per (epoch, eval set, query size) to a CSV. The loss is
+`gowho.evaluate.retrieval_loss` on unseen candidates; plot it with
+scripts/plot_sweep.py.
 
 Two things make the sweep affordable. First, the knobs are all *downstream* of
 the embeddings, so a checkpoint is encoded once and every cell is re-sliced from
@@ -41,7 +43,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from gowho.evaluate import top_k_accuracy
+from gowho.evaluate import retrieval_loss, top_k_accuracy
 from gowho.localeval import LocalEvalSet, load_questions
 from gowho.models.inference import encode_sgfs, group_means, load_checkpoint, normalize
 from gowho.utils.device import resolve_device
@@ -118,7 +120,11 @@ def shared_source(galleries: dict[Path, tuple]) -> Path:
     for eval_dir, (ids, sgfs, _, size) in galleries.items():
         if not np.array_equal(ids_full, ids):
             raise SystemExit(f"{eval_dir} and {source} hold different candidates")
-        prefix = [sgf for start in range(0, len(gallery_sgfs), size_full) for sgf in gallery_sgfs[start : start + size]]
+        prefix = [
+            sgf
+            for start in range(0, len(gallery_sgfs), size_full)
+            for sgf in gallery_sgfs[start : start + size]
+        ]
         if prefix != sgfs:
             raise SystemExit(
                 f"{eval_dir} is not a prefix of {source}; rebuild both with the same seed, or encode them separately"
@@ -153,7 +159,9 @@ def main() -> int:
     parser.add_argument("--batch-size", type=int, default=64)
     parser.add_argument("--ply-samples", type=int, default=1)
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--epochs", type=int, nargs="+", default=None, help="only sweep these epochs")
+    parser.add_argument(
+        "--epochs", type=int, nargs="+", default=None, help="only sweep these epochs"
+    )
     args = parser.parse_args()
 
     setup_logging("INFO")
@@ -190,14 +198,20 @@ def main() -> int:
 
         gallery = encode_sgfs(model, gallery_sgfs, colors=gallery_colors, **encode_kwargs)
         gallery = gallery.reshape(len(ids_full), size_full, -1)
-        prototypes = {size: normalize(gallery[:, :size].mean(axis=1)) for size in set(gallery_sizes.values())}
+        prototypes = {
+            size: normalize(gallery[:, :size].mean(axis=1)) for size in set(gallery_sizes.values())
+        }
 
         for name, (meta, sgfs, colors, counts) in queries.items():
             gallery_size = gallery_sizes[name]
-            embeddings = group_means(encode_sgfs(model, sgfs, colors=colors, **encode_kwargs), counts)
+            embeddings = group_means(
+                encode_sgfs(model, sgfs, colors=colors, **encode_kwargs), counts
+            )
             scores = embeddings @ prototypes[gallery_size].T
             sizes = meta["num_games"].to_numpy()
-            result = top_k_accuracy(scores, ids_full, meta["truth"].to_numpy(), query_sizes=sizes)
+            truth = meta["truth"].to_numpy()
+            loss = retrieval_loss(scores, ids_full, truth, model.identity_head.scale)
+            result = top_k_accuracy(scores, ids_full, truth, query_sizes=sizes, loss=loss)
             for query_size, cell in sorted(result.by_query_size.items()):
                 rows.append(
                     {
@@ -209,13 +223,20 @@ def main() -> int:
                         "top1": cell["top1"],
                         "top5": cell["top5"],
                         "score": cell["score"],
+                        "loss": cell["loss"],
                         "n": int(cell["n"]),
                     }
                 )
             log.info("epoch %d %s (gallery %d): %s", epoch, name, gallery_size, result)
 
         pd.DataFrame(rows).to_csv(out_path, index=False)
-        log.info("epoch %d (step %d) done in %.1f min -> %s", epoch, step, (time.time() - started) / 60, out_path)
+        log.info(
+            "epoch %d (step %d) done in %.1f min -> %s",
+            epoch,
+            step,
+            (time.time() - started) / 60,
+            out_path,
+        )
 
     log.info("wrote %d rows to %s", len(rows), out_path)
     return 0
