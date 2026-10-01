@@ -32,7 +32,8 @@ tar -xf <archive>.tar.xz -C data/raw --exclude "._*"
 # 打包成 memmap store → data/processed/train/
 python -m gowho.cli build-dataset --config configs/data.yaml
 
-# 玩家 8:1:1 切分 → data/interim/splits.csv
+# 玩家切分（val／test 各 400 位候選人，其餘進 train）→ data/interim/splits_full.csv
+# 改版說明見 docs/splits.md
 python -m gowho.cli make-splits --config configs/local_eval.yaml
 
 # val / test 的 mock 候選庫與題目 → data/interim/local_eval/{val,test}/

@@ -1,14 +1,22 @@
 inherits: data.yaml
 
-# Train / val / test at 8:1:1 over the 8,007 players -- by identity, never by
-# game. Stratified on candidate eligibility: a candidate needs
+# Train / val / test over the 8,007 players -- by identity, never by game.
+# Stratified on candidate eligibility: a candidate needs
 # gallery_size + max(query_sizes) = 120 black games and only 1,281 players have
 # that many, so a plain random 10% slice would yield ~128 candidates instead of
 # the 400 the competition poses. val and test each take 400 eligible players
-# first, then fill to their 10% quota from the rest.
+# first.
+#
+# return_fill_to_train: val and test hold only their 400 candidates and every
+# other player goes to train (7,207 / 400 / 400). The 802 players that used to
+# pad val/test to 8:1:1 were never scored, so this only adds training data.
+# Candidates are drawn before the fill step, so they -- and every eval set built
+# from them -- are identical to the old 8:1:1 split. runs/cnn_10ep was trained
+# on that split; to rebuild it, see docs/splits.md.
 split:
-  path: data/interim/splits.csv
+  path: data/interim/splits_full.csv
   ratios: [8, 1, 1]
+  return_fill_to_train: true
   seed: 0
 
 # Local mirror of the competition scoring protocol. val stands in for Public,
