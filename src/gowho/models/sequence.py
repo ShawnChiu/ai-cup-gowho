@@ -74,6 +74,42 @@ class GameEncoder(nn.Module):
         frames: torch.Tensor,
         move_positions: torch.Tensor | None = None,
     ) -> torch.Tensor:
+        tokens = self.transformer(self._embed(frames, move_positions))
+        pooled, _ = self._pool(tokens)
+        return self.output_norm(pooled)
+
+    @torch.no_grad()
+    def attention(
+        self,
+        frames: torch.Tensor,
+        move_positions: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor | None, torch.Tensor]:
+        """Run :meth:`forward` layer by layer and keep the attention it used.
+
+        Returns ``(layers, pool, embedding)``: ``layers`` is ``(n_layers, batch,
+        heads, plies, plies)`` with queries on the second-last axis, ``pool``
+        the ``(batch, plies)`` pooling weights or ``None`` under mean pooling,
+        and ``embedding`` what ``forward`` would have returned. Eval mode only:
+        dropout would make the weights differ from the ones inference uses.
+        """
+        if self.training:
+            raise RuntimeError("attention() needs eval mode")
+        tokens = self._embed(frames, move_positions)
+        maps = []
+        for layer in self.transformer.layers:
+            # Mirrors a norm_first TransformerEncoderLayer, asking self_attn for
+            # its per-head weights that the fused forward does not hand back.
+            normed = layer.norm1(tokens)
+            attended, weights = layer.self_attn(
+                normed, normed, normed, need_weights=True, average_attn_weights=False
+            )
+            tokens = tokens + attended
+            tokens = tokens + layer._ff_block(layer.norm2(tokens))
+            maps.append(weights)
+        pooled, pool_weights = self._pool(tokens)
+        return torch.stack(maps), pool_weights, self.output_norm(pooled)
+
+    def _embed(self, frames: torch.Tensor, move_positions: torch.Tensor | None) -> torch.Tensor:
         if frames.ndim != 5:
             raise ValueError(
                 f"expected (batch, plies, channels, height, width), got {tuple(frames.shape)}"
@@ -96,10 +132,10 @@ class GameEncoder(nn.Module):
                 )
             positions = move_positions.to(dtype=tokens.dtype).unsqueeze(-1) / PLY_SCALE
             tokens = tokens + self.move_position(positions)
-        tokens = self.transformer(tokens)
+        return tokens
+
+    def _pool(self, tokens: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor | None]:
         if self.sequence_pooling == "mean":
-            pooled = tokens.mean(dim=1)
-        else:
-            weights = torch.softmax(self.attention_pool(tokens).squeeze(-1), dim=1)
-            pooled = (tokens * weights.unsqueeze(-1)).sum(dim=1)
-        return self.output_norm(pooled)
+            return tokens.mean(dim=1), None
+        weights = torch.softmax(self.attention_pool(tokens).squeeze(-1), dim=1)
+        return (tokens * weights.unsqueeze(-1)).sum(dim=1), weights

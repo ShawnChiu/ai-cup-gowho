@@ -94,6 +94,17 @@ def test_sample_plies_handles_a_game_shorter_than_the_quota():
     assert len(F.sample_plies(12, me_is_black=True, k=32, rng=rng)) == 32
 
 
+def test_sample_plies_with_no_opening_quota_stays_out_of_the_opening():
+    rng = np.random.default_rng(0)
+    plies = F.sample_plies(200, me_is_black=False, k=32, rng=rng, opening_fraction=0)
+    assert (plies >= 60).all()
+    # 70 moves leave white 5 plies past move 60: pad from those, not the opening.
+    short = F.sample_plies(70, me_is_black=False, k=32, rng=rng, opening_fraction=0)
+    assert len(short) == 32 and (short >= 60).all()
+    # A game that never leaves the opening still yields something.
+    assert len(F.sample_plies(40, me_is_black=False, k=32, rng=rng, opening_fraction=0)) == 32
+
+
 def test_opening_features_are_bounded_and_orientation_sensitive():
     moves = simple_game(30)
     feats = F.opening_features(moves)

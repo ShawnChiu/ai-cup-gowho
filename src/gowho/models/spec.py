@@ -21,6 +21,9 @@ class FeatureSpec:
     k_plies: int = 32
     opening_moves: int = 60
     opening_fraction: float = 0.5
+    # None = white games sample like black ones; 0 = white games only show the
+    # model their middle game and endgame.
+    white_opening_fraction: float | None = None
     orientation: str = "none"
     real_move_positions: bool = False
     history_planes: int = N_HISTORY
@@ -32,11 +35,17 @@ class FeatureSpec:
             k_plies=cfg.dotted("features.k_plies", 32),
             opening_moves=cfg.dotted("features.opening_moves", 60),
             opening_fraction=cfg.dotted("features.opening_fraction", 0.5),
+            white_opening_fraction=cfg.dotted("features.white_opening_fraction", None),
             orientation=cfg.dotted("features.orientation", "none"),
             real_move_positions=cfg.dotted("features.real_move_positions", False),
             history_planes=cfg.dotted("features.history_planes", N_HISTORY),
             situation=cfg.dotted("features.situation", "none"),
         )
+
+    def opening_fraction_for(self, me_is_black: bool) -> float:
+        if me_is_black or self.white_opening_fraction is None:
+            return self.opening_fraction
+        return self.white_opening_fraction
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -73,7 +82,7 @@ def game_frames(
             spec.k_plies,
             rng,
             opening_moves=spec.opening_moves,
-            opening_fraction=spec.opening_fraction,
+            opening_fraction=spec.opening_fraction_for(me_is_black),
         )
     )
     if transform_override is not None:

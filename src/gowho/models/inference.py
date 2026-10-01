@@ -159,7 +159,7 @@ def encode_sgfs(
                     spec.k_plies,
                     rng,
                     opening_moves=spec.opening_moves,
-                    opening_fraction=spec.opening_fraction,
+                    opening_fraction=spec.opening_fraction_for(me_is_black),
                 )
                 for transform in transforms:
                     result = game_frames(

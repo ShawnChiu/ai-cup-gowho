@@ -303,7 +303,13 @@ def train_model(cfg) -> Path:
     train_player_indices = splits.loc[splits["split"] == "train", "player_idx"].to_numpy(copy=True)
     train_player_indices.sort()
     player_classes = {int(player): i for i, player in enumerate(train_player_indices)}
-    rows = np.flatnonzero(store.meta["player_idx"].isin(train_player_indices).to_numpy())
+    keep = store.meta["player_idx"].isin(train_player_indices).to_numpy()
+    colors = cfg.dotted("train.colors", "both")
+    if colors == "black":
+        keep = keep & (store.meta["color"] == "B").to_numpy()
+    elif colors != "both":
+        raise ValueError(f"train.colors must be 'both' or 'black', got {colors!r}")
+    rows = np.flatnonzero(keep)
     if not len(rows):
         raise ValueError("train split contains no games")
 
@@ -379,10 +385,11 @@ def train_model(cfg) -> Path:
     schedule_epochs = cfg.dotted("train.schedule_epochs", None)
     schedule_steps = len(loader) * schedule_epochs if schedule_epochs else start_step + total_steps
     log.info(
-        "training started device=%s games=%d holdout=%d players=%d batch_size=%d epochs=%d"
-        " start_step=%d steps=%d schedule_steps=%d warmup=%d",
+        "training started device=%s games=%d colors=%s holdout=%d players=%d batch_size=%d"
+        " epochs=%d start_step=%d steps=%d schedule_steps=%d warmup=%d",
         device,
         len(dataset),
+        colors,
         len(val_rows),
         len(train_player_indices),
         batch_size,

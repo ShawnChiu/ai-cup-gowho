@@ -12,6 +12,8 @@ torch = pytest.importorskip("torch")
 
 from gowho.data import RANKS, GameStore  # noqa: E402
 from gowho.features import num_channels  # noqa: E402
+from gowho.models import training  # noqa: E402
+from gowho.models.attention import attention_stats  # noqa: E402
 from gowho.models.dataset import GameDataset  # noqa: E402
 from gowho.models.inference import encode_sgfs, load_checkpoint  # noqa: E402
 from gowho.models.spec import FeatureSpec, game_frames  # noqa: E402
@@ -536,3 +538,71 @@ def test_training_logs_the_parameter_counts(cfg, caplog):
     with caplog.at_level(logging.INFO, logger="gowho"):
         train_model(cfg)
     assert any("parameters total=" in record.getMessage() for record in caplog.records)
+
+
+def test_white_games_can_use_their_own_opening_fraction():
+    spec = FeatureSpec(k_plies=4, opening_moves=8, opening_fraction=0.5, white_opening_fraction=0)
+    rng = np.random.default_rng(0)
+    _, black = game_frames(_moves(0), True, spec, rng, augment=False, return_plies=True)
+    _, white = game_frames(_moves(0), False, spec, rng, augment=False, return_plies=True)
+    assert (black < 8).sum() == 2
+    assert (white >= 8).all()
+    # Checkpoints written before the field existed load as "same as black".
+    assert FeatureSpec.from_dict({"k_plies": 4}).white_opening_fraction is None
+
+
+
+def test_training_can_keep_only_black_games(cfg, monkeypatch):
+    seen = []
+
+    class Recording(GameDataset):
+        def __init__(self, store, rows, *args, **kwargs):
+            seen.append(store.meta["color"].to_numpy()[rows])
+            super().__init__(store, rows, *args, **kwargs)
+
+    monkeypatch.setattr(training, "GameDataset", Recording)
+    cfg["train"]["colors"] = "black"
+    train_model(cfg)
+    assert all((colors == "B").all() for colors in seen)
+
+    cfg["train"]["colors"] = "white"
+    with pytest.raises(ValueError, match="train.colors"):
+        train_model(cfg)
+
+
+@pytest.mark.parametrize("pooling", ["mean", "attention"])
+def test_attention_replays_the_forward_pass(cfg, pooling):
+    cfg["model"]["sequence_pooling"] = pooling
+    model, spec = load_checkpoint(train_model(cfg), torch.device("cpu"))
+    frames = torch.from_numpy(
+        np.stack(
+            [
+                game_frames(_moves(g), True, spec, np.random.default_rng(g), augment=False)
+                for g in range(3)
+            ]
+        )
+    )
+    layers, pool, embedding = model.encoder.attention(frames)
+
+    torch.testing.assert_close(embedding, model.encode(frames), atol=1e-5, rtol=1e-5)
+    assert layers.shape == (1, 3, 4, 4, 4)
+    torch.testing.assert_close(layers.sum(-1), torch.ones(1, 3, 4, 4))
+    assert (pool is None) == (pooling == "mean")
+
+
+def test_attention_stats_shares_add_up_per_colour_and_layer(cfg, store_dir):
+    cfg["model"]["sequence_pooling"] = "attention"
+    model, spec = load_checkpoint(train_model(cfg), torch.device("cpu"))
+    table = attention_stats(
+        model,
+        GameStore.open(store_dir),
+        np.arange(N_GAMES),
+        spec=spec,
+        device=torch.device("cpu"),
+        batch_size=4,
+        ply_bins=(0, 8, 20),
+    )
+    assert set(table["layer"]) == {"0", "pool"}
+    assert set(table["color"]) == {"B", "W"}
+    sums = table.groupby(["color", "layer"])[["attention_share", "token_share"]].sum()
+    np.testing.assert_allclose(sums.to_numpy(), 1.0, atol=1e-5)

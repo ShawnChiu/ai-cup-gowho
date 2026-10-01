@@ -333,6 +333,10 @@ def sample_plies(
     Fuseki choice is the most stereotyped part of a game, so half the budget goes
     to the first ``opening_moves`` plies and half to the rest. Falls back to
     sampling with replacement only when a game is too short to fill the quota.
+
+    ``opening_fraction=0`` is strict: the opening gets nothing, not even the
+    remainder a short game leaves over, and the padding resamples the later
+    plies. Only a game that never leaves the opening falls back to it.
     """
     parity = 0 if me_is_black else 1
     own = np.arange(parity, n_moves, 2, dtype=np.int32)
@@ -341,10 +345,12 @@ def sample_plies(
 
     split = np.searchsorted(own, opening_moves)
     early, late = own[:split], own[split:]
+    strict_late = opening_fraction == 0 and late.size > 0
 
     n_early = min(int(round(k * opening_fraction)), early.size)
     n_late = min(k - n_early, late.size)
-    n_early = min(k - n_late, early.size)  # give the remainder back to the opening
+    if not strict_late:
+        n_early = min(k - n_late, early.size)  # give the remainder back to the opening
 
     picks = [
         rng.choice(early, size=n_early, replace=False),
@@ -353,7 +359,8 @@ def sample_plies(
     chosen = np.concatenate(picks)
 
     if chosen.size < k:  # very short game: pad by resampling
-        extra = rng.choice(own, size=k - chosen.size, replace=True)
+        pool = late if strict_late else own
+        extra = rng.choice(pool, size=k - chosen.size, replace=True)
         chosen = np.concatenate([chosen, extra])
 
     chosen.sort()
