@@ -1,202 +1,117 @@
-# 實驗紀錄
+# 待驗證的問題
 
-## 任務說明
+目前想到、但還沒有答案的問題。每項都標出要不要重新訓練，以及程式是否已經支援。
+一次只改一個變因。
 
-這是 re-identification（重新辨識）任務：給定 400 位候選玩家、每位玩家 100 盤棋作為候選庫，再給一份某位玩家的 5～20 盤查詢棋譜，不告知查詢者身分，要從 400 位玩家中辨識出正確玩家。評分使用 Top-5 指數衰減，Top-1 遠比 Top-2～5 值錢，因此所有優化都以 Top-1 為主要目標，Top-5 作為輔助指標。
+狀態：✅ 已驗證　🔧 程式已支援、待跑　📝 只有想法、要寫程式
 
-本地 n-gram 實驗使用 `val` split、400 位候選玩家、每位 gallery 100 盤，符合官方 gallery 100 口徑。所有實驗參數都透過 `--set` 傳入，沒有修改 config 檔。
 
-## 基線
+---
 
-純 CPU 的 TF-IDF opening n-gram baseline：
+## 0. 優先順序
 
-| 設定 | Top-1 | Top-5 |
-|---|---:|---:|
-| 預設 n-gram：`query_aggregation=mean`、CSLS 關閉 | 92.25% | 97.50% |
+先做不用重訓的，再做要重訓的。
 
-基線執行方式：
+| 優先 | 項目 | 重訓 | 理由 |
+|---|---|---|---|
+| 1 | CNN 接上 CSLS、向量中心化、AS-norm | 否 | 幾乎零成本 |
+| 2 | TTA（8 種對稱平均） | 否 | 便宜 |
+| 3 | GE2E 設 M = 5，或中心點對中心點 loss | 是 | 解決訓練和考試不一致 |
+| 4 | 每手 policy 機率和排名特徵 | 是 | 用現成的預訓練模型就能算 |
+| 5 | 預訓練「預測下一手」 | 是（多一次）, 要先確認比賽規則允許外部模型 | 方向正確，但成本最高 |
 
-```text
-python -m gowho.cli ngram --config configs/ngram.yaml
-```
+---
 
-## n-gram 比對層
+## 1. 前處理
 
-### 多盤 query 分數聚合
+| 問題 | 想法 | 重訓 | 狀態 |
+|---|---|---|---|
+| 黑白棋風可能不同，考試只考黑 | 對照：全部黑白／白棋只抽中後盤／只用黑棋 | 是 | 📝 |
+| 隨機抽 32 手 | 16／48／64 | 是 | 🔧 低優先 |
+| 🆕 圍棋有 8 種對稱，但「第一手下哪個角」可能是棋風 | 對照：不增強／8 種對稱隨機增強／**標準化方向**（第一手轉到同一個角） | 是 | 📝 |
+| 📄 開局可能是最強訊號（論文：訓練拿掉開局，0.99 → 0.39） | 考試棋譜含佈局，opening_fraction 優先跑 | 是 | 🔧 |
 
-目前預設是先把多盤 query 合成一份 n-gram 文件再比對。新增 `score_mean`，逐盤分別算候選分數後再平均；另保留 `vote` 作為實驗模式，逐盤投票給最高分候選。
 
-開關：
+資料增強放在最後再試。
 
-```text
---set ngram.query_aggregation=mean
---set ngram.query_aggregation=score_mean
---set ngram.query_aggregation=vote
-```
+---
 
-預設值：`mean`。修改檔案：`src/gowho/baselines/ngram.py`、`src/gowho/cli.py`、`tests/test_matching.py`。不需要重訓，直接重新跑 n-gram 即可。
+## 2. 訓練方式
 
-| 模式 | Top-1 | Top-5 | 結論 |
-|---|---:|---:|---|
-| `mean` | 92.25% | 97.50% | 基線 |
-| `score_mean` | 92.25% | 98.00% | Top-1 持平，Top-5 +0.50 個百分點 |
-| `vote` | 75.25% | 85.50% | 明顯變差，已淘汰 |
+| 問題 | 想法 | 重訓 | 狀態 |
+|---|---|---|---|
+| 訓練一次一盤，考試是 5 盤平均 | 📄 GE2E 設 **M = 5**（每人 5 盤），和考試一致；進階：每人抽兩組 5 盤，「中心點 vs. 中心點」算 loss | 是 | 📝 |
+| 模型可能沒學會看懂圍棋 | 先用 100 萬盤預訓練「預測下一手」（要拿掉第 18 層），再訓練認人。📄 論文的骨幹借自 Maia，也是預測人類下一手的模型；預訓練要用大量不同棋手（論文：只用 400 人訓練明顯變差） | 是，多一次 | 📝 |
 
-以 Top-1 優先，`score_mean` 沒有超過基線，因此目前不取代預設；`vote` 不採用。
+---
 
-### CSLS
+## 3. CNN
 
-CSLS 用 query／候選的局部相似度平均值修正 hub candidate，抑制某些候選對所有 query 都偏高的問題。
+| 問題 | 想法 | 重訓 | 狀態 |
+|---|---|---|---|
+| 「和誰都像」的候選人會擠掉正解 | CSLS：分數扣掉每位候選人平常和大家的相似度。n-gram 上 Top-1 92.25 → 93.75 | 否 | 🔧 n-gram 已接，**CNN 還沒接** |
+| 模型不知道誰佔優勢，看不出玩家面對形勢的應對 | 加特徵：提子數差（便宜）→ 勢力圖（中）→ KataGo 勝率、目差（貴，要先確認規則） | 是 | 📝 |
+| 🆕 每手棋的「品質」與「主流程度」 | 用預訓練的下一手模型算：實際落子的 **policy 機率／排名**、和首選的吻合率；有 KataGo 再加**目數損失**。可分優勢／劣勢局面統計(要先確認比賽規則允許外部模型) | 是 | 📝 |
+| 抽 32 手、一半在前 60 手沒調過 | `k_plies` 16／48／64、`opening_fraction` 0.25／0.75、`opening_moves` 30／40 | 是 | 🔧 |
+| 19 channel 沒消融 | 參考 KataGo，之後再看；目前只有歷史手數可調（`history_planes=8`） | 是 | 🔧 低優先 |
 
-開關：
+歷史手數還沒測
 
-```text
---set ngram.csls=true
---set ngram.csls_k=10
-```
+### CNN 和 Transformer 結合的問題
 
-預設值：`ngram.csls=false`、`ngram.csls_k=10`。修改檔案：`src/gowho/matching.py`、`src/gowho/cli.py`、`tests/test_matching.py`。不需要重訓。
+參數太多容易過擬合。
+改成取「落子點」的特徵 + 全盤平均，參數降到約 700 萬。
 
-| 設定 | Top-1 | Top-5 |
-|---|---:|---:|
-| CSLS 關閉 | 92.25% | 97.50% |
-| CSLS 開啟 | 93.75% | 97.00% |
+---
 
-CSLS 讓 Top-1 提升 `92.25% → 93.75%`，雖然 Top-5 下降 0.50 個百分點，但符合本專案的 Top-1 優先目標，暫列為 n-gram 首選。
+## 4. Transformer
 
-### 多次抽樣平均
+| 問題 | 想法 | 重訓 | 狀態 |
+|---|---|---|---|
+| 32 手直接平均，每手份量一樣 | 三種都比：mean／attention pooling（`model.sequence_pooling=attention`）／CLS。📄 論文實測 **mean > CLS**，不要預設 CLS 較好 | 是 | 🔧 attention 已支援 |
+| Transformer 要看局勢 | | 是 | 🔧 |
 
-CNN 推論時可對同一盤棋抽樣多組 ply，平均 embedding 後再 L2 normalize，降低隨機 ply 抽樣的方差。
 
-開關：
+---
 
-```text
---set eval.ply_samples=3
-```
+## 5. 聚合與打分
 
-預設值：`1`。功能位於 `src/gowho/models/inference.py`，由 `src/gowho/cli.py` 接線，測試位於 `tests/test_training.py`。不需要重新訓練，但需要 PyTorch／GPU 評估；本機 n-gram 無此功能，因此沒有 n-gram 數字。
+| 問題 | 想法 | 重訓 | 狀態 |
+|---|---|---|---|
+| 段位問題 | 軟性版 `apply_rank_prior` 較安全 | 否 | 🔧 硬過濾已接，軟性版未接 |
+| 平均會稀釋最有代表性的幾盤 | `score_pairwise`：題目每盤和候選人每盤一一比，取最像的 top-k | 否 | 📝 函式寫好，未接線 |
+| 🆕 hubness 的其他解法 | 向量**中心化**（減平均向量）+ L2 正規化；**AS-norm**（語者辨識的標準做法），和 CSLS 比較 | 否 | 📝 |
+| 🆕 測試時增強（TTA） | 題目做 8 種對稱，各算向量再平均 | 否 | 📝 |
+| 手工棋風統計能補 CNN | 脫先率、線位分布、貼身率、打吃頻率、棋局長度，聚合成每人分布後融合 | 否 | 📝 |
 
-## CNN／Transformer 專屬功能
 
-### D4 test-time augmentation
+---
 
-每盤棋的每次 ply 抽樣固定後，對棋盤套用 8 個旋轉／鏡射對稱，平均 8 個 embedding，最後再 L2 normalize。只接受以 `features.orientation=random_d4` 訓練的 checkpoint：8 個視角是整個 D4 軌道，`canonical` 模型有 7 個沒看過，`none` 模型則會把開局角落習慣平均掉，其餘 orientation 會直接報錯。
+## 6. Loss
 
-開關：
+| 問題 | 想法 | 重訓 | 狀態 |
+|---|---|---|---|
+| 用 GE2E | 📄 論文設定：自己的中心點**排除當前這盤**；w、b 可學習，梯度縮放 0.01 | 是 | 確認實作 |
+| ArcFace margin、scale 沒調過 | margin 0.1／0.3、scale 16／64 | 是 | 🔧 |
+| loss 權重要調 | 🆕 試 AAM-softmax（ArcFace）+ 原型 loss 組合；或先 ArcFace 預訓練、再 GE2E 微調。論文說 ArcFace 無法收斂，但語者辨識領域常是 AAM 較好，可能是調參問題 | 是 | 📝 |
 
-```text
---set eval.d4_tta=true
-```
+---
 
-預設值：`false`。修改檔案：`src/gowho/models/spec.py`、`src/gowho/models/inference.py`、`src/gowho/cli.py`、`tests/test_training.py`。不需要重新訓練，但需要 PyTorch／GPU 評估；本機 n-gram 不適用，待 GPU 驗證。
+## 7. 梯度下降
 
-### 真實手數位置
+| 問題 | 想法 | 重訓 | 狀態 |
+|---|---|---|---|
+| 目前用 AdamW + warmup + cosine decay | 🆕 對照 **SGD + Momentum** 論文用 SGD 是沿襲 GE2E | 是 | 📝 |
 
-目前 Transformer 的固定 position embedding 只表示抽出的第幾個 token。此功能另外把該 token 在原棋局的實際 ply（以 `ply / 400` 表示）投影後加入 token，讓模型區分開局、中盤與官子。
 
-開關：
+---
 
-```text
---set features.real_move_positions=true
-```
+## 9. 最終提交
 
-預設值：`false`。修改檔案：`src/gowho/models/spec.py`、`src/gowho/models/dataset.py`、`src/gowho/models/sequence.py`、`src/gowho/models/model.py`、`src/gowho/models/training.py`、`src/gowho/models/inference.py`、`tests/test_training.py`。需要重新訓練 CNN，且需要 GPU 驗證；本機 n-gram 不適用。
+設定都決定後，把 val、test 也拿來訓練（共 100 萬盤，多 55%）：
 
-### Attention pooling
+1. 用 train + val 訓練，在 test 上確認最佳 epoch、分數有沒有變高
+2. 用全部資料、同樣的 epoch 數訓練最終模型
+3. 🆕 最後幾個 checkpoint 做權重平均或 EMA，通常能穩定加分
 
-原本對 Transformer 的 token 做 mean pooling；新增可學習的 attention pooling，讓模型自行決定哪些棋局位置較重要。
-
-開關：
-
-```text
---set model.sequence_pooling=mean
---set model.sequence_pooling=attention
-```
-
-預設值：`mean`。修改檔案：`src/gowho/models/sequence.py`、`src/gowho/models/training.py`、`tests/test_models.py`。需要重新訓練 CNN，且需要 GPU 驗證；本機 n-gram 不適用。
-
-### 段位先驗
-
-使用 query 的 rank head 預測段位，再只保留相同或相鄰段位的候選玩家做 identity ranking。段位不會拼進 embedding，因此不改指紋表示。
-
-開關：
-
-```text
---set eval.rank_filter=true
---set eval.rank_tolerance=1
-```
-
-預設值：`eval.rank_filter=false`、`eval.rank_tolerance=1`。修改檔案：`src/gowho/matching.py`、`src/gowho/cli.py`、`tests/test_matching.py`。不需要重新訓練，但需要載入 CNN checkpoint 與 rank head，待 GPU 驗證；本機 n-gram 不適用。
-
-## 資料切分與 feature 消融
-
-### n-gram + CNN 分數融合
-
-提供兩組已對齊的 candidate score matrix，先各自逐 query 做 z-score（可關閉），再依權重相加，輸出融合排名。n-gram CLI 可以先輸出 `.npy` 分數，GPU 環境再由 CNN eval 讀取並融合。
-
-開關：
-
-```text
---set ensemble.ngram_scores_path=runs/ngram_scores.npz
---set ensemble.ngram_weight=0.5
---set ensemble.cnn_weight=0.5
---set ensemble.normalize=true
-```
-
-預設值：未指定 `ensemble.ngram_scores_path` 時不融合；權重是 `0.5`／`0.5`，`normalize=true`。修改檔案：`src/gowho/matching.py`、`src/gowho/cli.py`、`tests/test_matching.py`。不需要重新訓練，但最終融合需要 GPU CNN score matrix。
-
-驗證狀態：n-gram 單獨排名前後仍為 Top-1 92.25%、Top-5 97.50%，因本批沒有改 n-gram scoring；n-gram + CNN 融合已在 2026-09-30 用 `scripts/fusion_sweep.py` 驗證：權重 0.10 時 g100 big Top-1 94.20% → 96.40%，gallery 30 以下幾乎沒有增益，詳見 [results.md](results.md)。
-
-### 補額玩家還給訓練集
-
-val/test 原本為了湊足玩家比例，會加入非候選的補額玩家。開啟此模式後，val/test 只保留候選玩家，其餘非候選玩家回到 train；val/test 候選玩家仍完全不會進 train，避免 identity leakage。
-
-開關：
-
-```text
---set split.return_fill_to_train=true
-```
-
-預設值：`false`。修改檔案：`src/gowho/splits.py`、`src/gowho/cli.py`、`tests/test_splits.py`。不需要修改模型或重訓即可重建切分，但正式比較需要重新產生 splits／eval set，再重新跑評估。
-
-驗證狀態：已用合成資料測試玩家完整分配、val/test 候選數與 train／候選隔離。n-gram scoring 本身未改，現有 n-gram 基線為 Top-1 92.25%、Top-5 97.50%；切分變更後尚未重建資料與重跑 n-gram。
-
-### 可選 history channel
-
-將每個盤面最近的歷史手 channel 從預設 4 個擴展為可配置數量，例如 8 個，讓模型看更長的局部歷史。channel 數不強行補到 2 的次方。
-
-開關：
-
-```text
---set features.history_planes=8
-```
-
-預設值：`4`。修改檔案：`src/gowho/features.py`、`src/gowho/models/spec.py`、`src/gowho/models/dataset.py`、`src/gowho/models/training.py`、`tests/test_features.py`。需要重新訓練 CNN；本機 n-gram 不適用，待 GPU 驗證。
-
-目前 channel 計算為：9 個基礎盤面／liberty channel + history channels + 6 個額外 channel（legal、ko、ones、ply、is-black、played）。因此：
-
-- 預設 `history_planes=4`：`9 + 4 + 6 = 19 channels`
-- `history_planes=8`：`9 + 8 + 6 = 23 channels`
-
-目前程式沒有 18-channel 預設；18 是過時的架構描述。這次改動沒有把預設改成 19，而是把既有 19-channel layout 做成可配置，預設仍為 19。
-
-## 舊 checkpoint 與相容性
-
-`FeatureSpec.from_dict()` 會為舊 checkpoint 缺少的 `real_move_positions` 與 `history_planes` 補回預設值。舊 `model_kwargs` 缺少 `in_channels` 時，`GoWhoModel` 仍使用既有 19-channel default，因此舊 checkpoint 的載入路徑已保留向後相容。
-
-本機因未安裝 PyTorch，尚未做 checkpoint runtime load；GPU 隊友應先用原 checkpoint 跑一次關閉所有新功能的 baseline，確認載入與數字，再逐項開啟。
-
-## 待隊友在 GPU 驗證的項目
-
-所有比較都使用官方口徑：val split、400 位候選、每位 gallery 100 盤；使用同一個收斂後 checkpoint，採一次只開一項的消融方式，對照關閉／開啟時的 val Top-1，Top-5 作輔助。
-
-- **多次抽樣平均**：固定 checkpoint，`eval.ply_samples=1` 對 `3`／`5`，比較 val Top-1；不需重訓。
-- **D4 TTA**：固定一個 `features.orientation=random_d4` 的 checkpoint，`eval.d4_tta=false` 對 `true`，比較 val Top-1；不需重訓，但需 GPU。
-- **真實手數位置**：各訓練一個 `features.real_move_positions=false` 與 `true` 的收斂 checkpoint，其他 seed／超參數固定，比較 val Top-1。
-- **Attention pooling**：各訓練 `model.sequence_pooling=mean` 與 `attention` 的收斂 checkpoint，其他設定固定，比較 val Top-1。
-- **段位先驗**：固定同一個 CNN checkpoint，`eval.rank_filter=false` 對 `true`，並可測 `eval.rank_tolerance=0`、`1`、`2`，比較 val Top-1。
-- **n-gram + CNN 融合**：先產生同一 query／candidate ordering 的 n-gram score matrix，再由 CNN 產生相同 ordering 的 score matrix，固定 CNN／n-gram 分數，測 `ngram_weight`／`cnn_weight` 組合（例如 0.25／0.75、0.5／0.5、0.75／0.25），比較融合後 val Top-1。
-- **補額玩家回收**：分別用 `split.return_fill_to_train=false`／`true` 重建 splits 與 gallery／query，訓練各自的收斂 checkpoint，再比較 val Top-1；確認候選玩家棋譜絕不進 train。
-- **history channel**：各訓練 `features.history_planes=4` 與 `8` 的收斂 checkpoint，其他設定固定，比較 val Top-1；確認 8-history 模型的 `in_channels=23`。
-
-目前本機健全性驗證：`54 passed, 3 skipped, 0 failed`。3 個 skip 都是因 CPU 開發環境未安裝 PyTorch，分別來自 `tests/test_device.py`、`tests/test_models.py`、`tests/test_training.py`。
+程式目前沒有「全部進 train」的切分選項，要先加。

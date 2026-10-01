@@ -12,7 +12,7 @@ inherits: data.yaml
 # pad val/test to 8:1:1 were never scored, so this only adds training data.
 # Candidates are drawn before the fill step, so they -- and every eval set built
 # from them -- are identical to the old 8:1:1 split. runs/cnn_10ep was trained
-# on that split; to rebuild it, see docs/splits.md.
+# on that split; to rebuild it, see docs/commands.md.
 split:
   path: data/interim/splits_full.csv
   ratios: [8, 1, 1]
