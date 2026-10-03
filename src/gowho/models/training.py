@@ -12,7 +12,7 @@ from torch import nn
 from torch.utils.data import DataLoader
 
 from ..data import GameStore
-from ..features import num_channels
+from ..features import num_channels, played_channel
 from ..splits import load_splits
 from ..utils.device import resolve_device
 from ..utils.logging import get_logger
@@ -26,7 +26,7 @@ def _model_kwargs(cfg) -> dict:
     # there cannot leave the model expecting different inputs.
     spec = FeatureSpec.from_config(cfg)
     return {
-        "in_channels": num_channels(spec.history_planes),
+        "in_channels": num_channels(spec.history_planes, spec.situation),
         "embedding_dim": cfg.dotted("model.embedding_dim", 256),
         "cnn_channels": cfg.dotted("model.cnn_channels", 128),
         "cnn_blocks": cfg.dotted("model.cnn_blocks", 8),
@@ -39,11 +39,45 @@ def _model_kwargs(cfg) -> dict:
         "arcface_margin": cfg.dotted("model.arcface_margin", 0.2),
         "use_real_move_positions": spec.real_move_positions,
         "sequence_pooling": cfg.dotted("model.sequence_pooling", "mean"),
+        "board_projection": cfg.dotted("model.board_projection", "flatten"),
+        "global_pool": cfg.dotted("model.global_pool", "mean_max"),
+        # Situation planes go after the played-move plane, so it is no longer
+        # the last channel once they are on.
+        "played_channel": played_channel(spec.history_planes),
     }
 
 
 def build_model(cfg, n_players: int) -> GoWhoModel:
     return GoWhoModel(n_players=n_players, **_model_kwargs(cfg))
+
+
+def _count(module: nn.Module | None) -> int:
+    return 0 if module is None else sum(p.numel() for p in module.parameters())
+
+
+def parameter_counts(model: GoWhoModel) -> dict[str, int]:
+    """Parameter count of the whole model and of each part, for the training log.
+
+    The board projection is split out from the CNN trunk because it is what the
+    ``model.board_projection`` options change, and under ``flatten`` it alone
+    outweighs the rest of the encoder.
+    """
+    board = model.encoder.board
+    projection = (
+        _count(board.projection)
+        + _count(board.reduce)
+        + _count(board.global_pool)
+        + _count(board.point_embedding)
+    )
+    sequence = _count(model.encoder) - _count(board)
+    return {
+        "total": _count(model),
+        "cnn": _count(board) - projection,
+        "projection": projection,
+        "transformer": sequence,
+        "identity_head": _count(model.identity_head),
+        "rank_head": _count(model.rank_head),
+    }
 
 
 def _optimizer_kwargs(cfg) -> dict:
@@ -357,6 +391,15 @@ def train_model(cfg) -> Path:
         total_steps,
         schedule_steps,
         warmup_steps,
+    )
+    counts = parameter_counts(model)
+    log.info(
+        "parameters total=%d cnn=%d projection=%d transformer=%d identity_head=%d rank_head=%d"
+        " board_projection=%s global_pool=%s situation=%s",
+        *counts.values(),
+        model.encoder.board.projection_kind,
+        model.encoder.board.global_pool.kind if model.encoder.board.global_pool else "-",
+        spec.situation,
     )
 
     # Built after the resume so it can offset by start_step: LambdaLR counts

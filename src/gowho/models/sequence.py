@@ -27,6 +27,9 @@ class GameEncoder(nn.Module):
         channels_last: bool = False,
         use_real_move_positions: bool = False,
         sequence_pooling: str = "mean",
+        board_projection: str = "flatten",
+        global_pool: str = "mean_max",
+        played_channel: int | None = None,
     ) -> None:
         super().__init__()
         if sequence_pooling not in {"mean", "attention"}:
@@ -41,6 +44,9 @@ class GameEncoder(nn.Module):
             channels=cnn_channels,
             blocks=cnn_blocks,
             embedding_dim=embedding_dim,
+            projection=board_projection,
+            global_pool=global_pool,
+            played_channel=played_channel,
         )
         self.position = nn.Parameter(torch.zeros(1, max_plies, embedding_dim))
         self.move_position = nn.Linear(1, embedding_dim) if use_real_move_positions else None

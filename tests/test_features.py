@@ -100,3 +100,48 @@ def test_opening_features_are_bounded_and_orientation_sensitive():
     assert feats.shape == (8,)
     assert np.isfinite(feats).all()
     assert not np.allclose(feats, F.opening_features(F.apply_d4(moves, 2)))
+
+
+@pytest.mark.parametrize(
+    "situation,extra", [("none", 0), ("captures", 2), ("captures_influence", 4)]
+)
+def test_situation_planes_are_appended_after_the_base_layout(situation, extra):
+    moves = simple_game()
+    x = F.game_planes(moves, np.array([10], np.int32), me_is_black=True, situation=situation)
+
+    assert x.shape == (1, F.NUM_CHANNELS + extra, 19, 19)
+    np.testing.assert_array_equal(
+        x[:, : F.NUM_CHANNELS], F.game_planes(moves, np.array([10], np.int32), me_is_black=True)
+    )
+
+
+def test_capture_planes_count_from_the_players_own_seat():
+    # Black takes the white corner stone at (0, 0) with its second move.
+    moves = np.array([P(0, 1), P(0, 0), P(1, 0), P(5, 5), P(9, 9), P(9, 11)], np.uint16)
+    first = F.NUM_CHANNELS
+
+    black = F.game_planes(moves, np.array([4], np.int32), me_is_black=True, situation="captures")
+    white = F.game_planes(moves, np.array([5], np.int32), me_is_black=False, situation="captures")
+
+    assert black[0, first].min() == black[0, first].max() == pytest.approx(1 / F.CAPTURE_SCALE)
+    assert black[0, first + 1].max() == 0
+    assert white[0, first].max() == 0
+    assert white[0, first + 1].min() == pytest.approx(1 / F.CAPTURE_SCALE)
+
+
+def test_influence_planes_split_the_board_between_the_two_sides():
+    moves = np.array([P(3, 3), P(15, 15), P(9, 9)], np.uint16)
+    plies = np.array([2], np.int32)
+    x = F.game_planes(moves, plies, me_is_black=True, situation="captures_influence")[0]
+    mine, theirs = x[F.NUM_CHANNELS + 2], x[F.NUM_CHANNELS + 3]
+
+    assert mine[3, 3] == 1 and theirs[3, 3] == 0
+    assert theirs[15, 15] == 1 and mine[15, 15] == 0
+    assert mine[3, 5] == pytest.approx(0.25)  # two steps out
+    assert mine[9, 9] == theirs[9, 9] == 0  # out of reach of both
+    assert not np.any((mine > 0) & (theirs > 0))
+
+
+def test_unknown_situation_is_rejected():
+    with pytest.raises(ValueError, match="situation"):
+        F.num_channels(situation="territory")

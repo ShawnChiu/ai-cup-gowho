@@ -78,3 +78,68 @@ def test_attention_pooling_returns_one_embedding_per_game():
 def test_sequence_pooling_rejects_unknown_mode():
     with pytest.raises(ValueError, match="sequence_pooling"):
         GameEncoder(sequence_pooling="max")
+
+
+def _board_model(**kwargs):
+    return GoWhoModel(
+        n_players=5,
+        in_channels=NUM_CHANNELS,
+        embedding_dim=16,
+        cnn_channels=8,
+        cnn_blocks=1,
+        transformer_layers=1,
+        transformer_heads=4,
+        transformer_ffn=32,
+        max_plies=3,
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize(
+    "projection,pool",
+    [
+        ("flatten", "mean_max"),
+        ("bottleneck", "mean_max"),
+        ("landing_point", "mean"),
+        ("landing_point", "mean_max"),
+        ("landing_point", "attention"),
+        ("landing_point", "coarse"),
+    ],
+)
+def test_every_board_projection_trains(projection, pool):
+    model = _board_model(board_projection=projection, global_pool=pool)
+    frames = torch.randn(2, 3, NUM_CHANNELS, 19, 19)
+
+    embedding, identity_logits, _ = model(frames, torch.tensor([1, 2]))
+
+    assert embedding.shape == (2, 16)
+    identity_logits.mean().backward()
+
+
+def test_flatten_keeps_the_old_state_dict_keys():
+    """Checkpoints from before board_projection existed have to load as-is."""
+    keys = _board_model().encoder.board.state_dict().keys()
+    assert {key.split(".")[0] for key in keys} == {
+        "stem",
+        "blocks",
+        "output_norm",
+        "projection",
+    }
+
+
+def test_landing_point_reads_the_played_plane_and_maps_a_pass_to_361():
+    from gowho.features import C_PLAYED
+
+    board = _board_model(board_projection="landing_point").encoder.board
+    x = torch.zeros(2, NUM_CHANNELS, 19, 19)
+    x[0, C_PLAYED, 3, 4] = 1.0  # the second board marks nothing: a pass
+
+    assert board.landing_points(x).tolist() == [3 * 19 + 4, 361]
+    assert board(x).shape == (2, 16)
+
+
+def test_unknown_projection_and_pool_are_rejected():
+    with pytest.raises(ValueError, match="board_projection"):
+        _board_model(board_projection="pool")
+    with pytest.raises(ValueError, match="global_pool"):
+        _board_model(board_projection="landing_point", global_pool="max")

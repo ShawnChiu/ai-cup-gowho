@@ -79,6 +79,16 @@ python -m gowho.cli train --config configs/baseline_cnn.yaml --set run.name=<新
 | `train.schedule_epochs` | — | 分段續跑時設成總 epoch 數，學習率才是一條連續曲線 |
 | `train.lr_schedule` | `cosine` | `none`：warmup 後維持定值 |
 | `train.batch_size` | `24` | 3070 Ti 8 GB 可用 |
+| `model.board_projection` | `flatten` | CNN 特徵圖 → 每手向量：`bottleneck`（1x1 卷積壓到 16 通道再攤平）、`landing_point`（落子點特徵 + 全盤池化，加落子點位置編碼） |
+| `model.global_pool` | `mean_max` | `landing_point` 用的全盤池化：`mean`、`attention`（4 張權重圖）、`coarse`（5x5） |
+| `features.situation` | `none` | 加在現有通道後的局勢通道：`captures`（雙方提子數）、`captures_influence`（再加雙方勢力圖） |
+
+這三個設定都存進 checkpoint，評估時照 checkpoint 走；舊 checkpoint 沒有這些欄位，就當預設值載入。
+各實驗一個設定檔，只改一項，輸出到 `runs/<設定檔名>/`：
+
+```bash
+python -m gowho.cli train --config configs/landing_point.yaml        # 也有 bottleneck.yaml、situation_captures.yaml
+```
 
 ## CNN 評估
 
@@ -109,6 +119,9 @@ python scripts/epoch_sweep.py --run runs/<名稱> --eval-dirs data/interim/local
 
 # 把 sweep CSV 畫成 loss／Top-1 曲線，可放多個 run 比較（怎麼看見 results.md）
 python scripts/plot_sweep.py runs/<名稱>/epoch_sweep_val.csv --out runs/<名稱>/sweep.png
+
+# 多個 run 資料夾並排比較：train.log 的訓練／驗證 loss、sweep*.csv 的 *_big Top-1 錯誤率、attention.csv 的 lift
+python scripts/plot_runs.py runs/<a> runs/<b> runs/<c> --out runs/compare.png
 
 # 融合權重 × 評分集 × 查詢盤數 → CSV
 python scripts/fusion_sweep.py --checkpoint runs/<名稱>/checkpoints/<檔名>.pt --weights 0 0.1 0.2 0.3

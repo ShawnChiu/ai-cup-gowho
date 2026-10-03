@@ -485,3 +485,54 @@ def test_resumed_run_does_not_replay_the_game_order(cfg, monkeypatch):
 
     assert len(run1) == len(served) == 4
     assert run1 != served
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"model": {"board_projection": "bottleneck"}},
+        {"model": {"board_projection": "landing_point", "global_pool": "attention"}},
+        {"model": {"board_projection": "landing_point", "global_pool": "coarse"}},
+        {"features": {"situation": "captures_influence"}},
+        {
+            "model": {"board_projection": "landing_point"},
+            "features": {"situation": "captures"},
+        },
+    ],
+)
+def test_new_options_survive_the_checkpoint_round_trip(cfg, overrides):
+    for section, values in overrides.items():
+        cfg[section].update(values)
+    model, spec = load_checkpoint(train_model(cfg), torch.device("cpu"))
+
+    assert spec.situation == cfg["features"].get("situation", "none")
+    board = model.encoder.board
+    assert board.projection_kind == cfg["model"].get("board_projection", "flatten")
+    embeddings = encode_sgfs(
+        model, [moves_to_sgf(_moves(0))], spec=spec, device=torch.device("cpu")
+    )
+    assert embeddings.shape == (1, 16)
+
+
+def test_checkpoint_from_before_the_new_options_still_loads(cfg):
+    output = train_model(cfg)
+    checkpoint = torch.load(output, weights_only=True)
+    for key in ("board_projection", "global_pool", "played_channel"):
+        del checkpoint["model_kwargs"][key]
+    del checkpoint["features"]["situation"]
+    torch.save(checkpoint, output)
+
+    model, spec = load_checkpoint(output, torch.device("cpu"))
+
+    assert spec.situation == "none"
+    assert model.encoder.board.projection_kind == "flatten"
+    embeddings = encode_sgfs(
+        model, [moves_to_sgf(_moves(0))], spec=spec, device=torch.device("cpu")
+    )
+    assert embeddings.shape == (1, 16)
+
+
+def test_training_logs_the_parameter_counts(cfg, caplog):
+    with caplog.at_level(logging.INFO, logger="gowho"):
+        train_model(cfg)
+    assert any("parameters total=" in record.getMessage() for record in caplog.records)

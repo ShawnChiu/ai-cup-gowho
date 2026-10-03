@@ -26,6 +26,27 @@ import pandas as pd
 SURFACE, TEXT, TEXT2, GRID = "#fcfcfb", "#0b0b0b", "#52514e", "#e4e3df"
 # Categorical slots in fixed order; a run keeps its colour across every panel.
 SERIES = ["#2a78d6", "#eb6834", "#1baf7a", "#eda100", "#e87ba4", "#008300", "#4a3aa7", "#e34948"]
+# Shared with plot_runs.py, so figures from both scripts look alike.
+STYLE = {
+    "figure.facecolor": SURFACE,
+    "axes.facecolor": SURFACE,
+    "axes.edgecolor": GRID,
+    "axes.labelcolor": TEXT2,
+    "axes.titlecolor": TEXT,
+    "axes.titleweight": "bold",
+    "axes.titlelocation": "left",
+    "axes.spines.top": False,
+    "axes.spines.right": False,
+    "axes.grid": True,
+    "grid.color": GRID,
+    "axes.axisbelow": True,
+    "xtick.color": TEXT2,
+    "ytick.color": TEXT2,
+    "lines.linewidth": 2,
+    "lines.markersize": 6,
+    "legend.frameon": False,
+    "legend.labelcolor": TEXT2,
+}
 
 
 def summarise(path: Path) -> pd.DataFrame:
@@ -67,28 +88,7 @@ def main() -> int:
     metrics = [m for m in ("loss", "top1") if any(m in run.columns for run in runs)]
     titles = {"loss": "Eval loss (lower is better)", "top1": "Top-1 (%)"}
 
-    plt.rcParams.update(
-        {
-            "figure.facecolor": SURFACE,
-            "axes.facecolor": SURFACE,
-            "axes.edgecolor": GRID,
-            "axes.labelcolor": TEXT2,
-            "axes.titlecolor": TEXT,
-            "axes.titleweight": "bold",
-            "axes.titlelocation": "left",
-            "axes.spines.top": False,
-            "axes.spines.right": False,
-            "axes.grid": True,
-            "grid.color": GRID,
-            "axes.axisbelow": True,
-            "xtick.color": TEXT2,
-            "ytick.color": TEXT2,
-            "lines.linewidth": 2,
-            "lines.markersize": 6,
-            "legend.frameon": False,
-            "legend.labelcolor": TEXT2,
-        }
-    )
+    plt.rcParams.update(STYLE)
     fig, axes = plt.subplots(
         len(metrics),
         len(eval_sets),

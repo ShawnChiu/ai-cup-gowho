@@ -24,6 +24,7 @@ class FeatureSpec:
     orientation: str = "none"
     real_move_positions: bool = False
     history_planes: int = N_HISTORY
+    situation: str = "none"
 
     @classmethod
     def from_config(cls, cfg) -> FeatureSpec:
@@ -34,6 +35,7 @@ class FeatureSpec:
             orientation=cfg.dotted("features.orientation", "none"),
             real_move_positions=cfg.dotted("features.real_move_positions", False),
             history_planes=cfg.dotted("features.history_planes", N_HISTORY),
+            situation=cfg.dotted("features.situation", "none"),
         )
 
     def as_dict(self) -> dict:
@@ -88,5 +90,6 @@ def game_frames(
         me_is_black,
         transform=transform,
         history_planes=spec.history_planes,
+        situation=spec.situation,
     )
     return (frames, plies) if return_plies else frames
