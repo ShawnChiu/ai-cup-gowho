@@ -6,7 +6,7 @@ the mean over its query sizes, weighted by question count.
 
     python scripts/plot_sweep.py runs/cnn_full/epoch_sweep_val.csv
     python scripts/plot_sweep.py runs/a/sweep.csv runs/b/sweep.csv --labels baseline random_d4 \
-        --eval-sets local_eval_g100_big local_eval_g30_big --out docs/figures/sweep.png
+        --eval-sets local_eval_g30_big local_eval_g10_big local_eval_g5_big --out docs/figures/sweep.png
 
 CSVs written before the loss column existed still plot, Top-1 only. Labels are
 in English because the training box may not have a CJK font.

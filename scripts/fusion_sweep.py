@@ -18,7 +18,7 @@ as the `ngram` command, so it cannot drift from the baseline numbers.
 
     python scripts/fusion_sweep.py
     python scripts/fusion_sweep.py --checkpoint runs/cnn_10ep/checkpoints/step_00167000.pt \
-        --eval-dirs data/interim/local_eval_g100_big data/interim/local_eval_g30_big \
+        --eval-dirs data/interim/local_eval_g30_big data/interim/local_eval_g10_big \
         --weights 0 0.1 0.2 0.3
 """
 
@@ -51,6 +51,8 @@ DEFAULT_EVAL_DIRS = [
         "local_eval_g1",
         "local_eval_g100_big",
         "local_eval_g30_big",
+        "local_eval_g10_big",
+        "local_eval_g5_big",
     )
 ]
 # The CNN leads everywhere, so the grid is densest where n-gram is a light correction.

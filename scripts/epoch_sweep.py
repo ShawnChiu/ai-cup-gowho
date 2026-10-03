@@ -15,12 +15,13 @@ the embeddings, so a checkpoint is encoded once and every cell is re-sliced from
 the same vectors. Second, `make-eval` draws the gallery by shuffling each
 player's games and taking a prefix, so every smaller gallery is exactly the first
 N rows of the largest one -- the script asserts this rather than assuming it --
-and every prototype comes out of a single 40,000-game encode. The question sets
+and every prototype comes out of a single encode of that gallery. The question sets
 do differ between eval sets (the leftover query pool grows as the gallery
 shrinks), so each is encoded separately.
 
-With the default two sets that is ~50,000 game encodes per checkpoint, a few
-minutes on a GPU; each extra set adds only its questions. Results are flushed
+With the default three sets that is ~42,000 game encodes per checkpoint (a
+12,000-game g30 gallery plus 10,000 question games per set), a few minutes on a
+GPU; each extra set adds only its questions. Results are flushed
 after every checkpoint, so an interrupted sweep keeps what it finished.
 
     python scripts/epoch_sweep.py --run runs/cnn_10ep
@@ -49,7 +50,11 @@ from gowho.models.inference import encode_sgfs, group_means, load_checkpoint, no
 from gowho.utils.device import resolve_device
 from gowho.utils.logging import get_logger, setup_logging
 
-DEFAULT_EVAL_DIRS = [Path("data/interim/local_eval"), Path("data/interim/local_eval_g30")]
+# g100 sits at a 99% Top-1 ceiling, so the smaller galleries are what separate models.
+DEFAULT_EVAL_DIRS = [
+    Path("data/interim") / name
+    for name in ("local_eval_g30_big", "local_eval_g10_big", "local_eval_g5_big")
+]
 
 
 def epoch_boundaries(log_path: Path) -> dict[int, int]:

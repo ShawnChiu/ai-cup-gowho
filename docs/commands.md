@@ -40,7 +40,7 @@ test    400 players ( 5.0%),  179191 games (17.9%), 400 candidates
 | g10、g7、g5、g1 | `make-eval --config configs/local_eval_g10.yaml`（g7、g5、g1 同理） |
 | g30 | `make-eval --config configs/local_eval.yaml --set eval.gallery_size=30 --set eval.out_dir=data/interim/local_eval_g30` |
 | g100 big | `make-eval --config configs/local_eval.yaml --set "eval.query_sizes=[5]" --set eval.questions_per_size=2000 --set eval.out_dir=data/interim/local_eval_g100_big` |
-| g30 big | 同上，再加 `--set eval.gallery_size=30`，輸出到 `local_eval_g30_big` |
+| g30、g10、g5 big | 同上，再加 `--set eval.gallery_size=30`（10、5），輸出到 `local_eval_g30_big`（`g10_big`、`g5_big`） |
 
 指令前面都要加 `python -m gowho.cli`。評估時用 `--set eval.out_dir=<目錄>` 指定評分集。
 
@@ -105,7 +105,7 @@ python -m gowho.cli cnn-eval --config configs/baseline_cnn.yaml --set run.name=<
 
 ```bash
 # 每個 epoch × 評分集 × 查詢盤數的 loss 與準確率 → CSV（多個評分集時，其餘必須是最大 gallery 的前綴）
-python scripts/epoch_sweep.py --run runs/<名稱> --eval-dirs data/interim/local_eval_g100_big data/interim/local_eval_g30_big
+python scripts/epoch_sweep.py --run runs/<名稱> --eval-dirs data/interim/local_eval_g30_big data/interim/local_eval_g10_big data/interim/local_eval_g5_big
 
 # 把 sweep CSV 畫成 loss／Top-1 曲線，可放多個 run 比較（怎麼看見 results.md）
 python scripts/plot_sweep.py runs/<名稱>/epoch_sweep_val.csv --out runs/<名稱>/sweep.png

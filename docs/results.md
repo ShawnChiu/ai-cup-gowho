@@ -7,7 +7,7 @@
 | 用途 | 看什麼 |
 |---|---|
 | 訓練中監控（有沒有發散） | 訓練 loss、holdout loss（`train.log`） |
-| **挑 checkpoint、比較模型** | **評分集 loss**，g100 big 與 g30 big，畫成曲線 |
+| **挑 checkpoint、比較模型** | **評分集 loss**，g30 big、g10 big、g5 big，畫成曲線 |
 | 最後確認、報告成績 | Top-1 與官方分數 |
 
 **評分集 loss**：每道題對 400 位候選人的相似度做 softmax（乘上 ArcFace 的 scale 32），算正解的 cross-entropy，
@@ -21,14 +21,14 @@
 
 - 最後確認與報告成績：比賽用 Top-5 指數衰減評分，不是 loss
 - 比較 n-gram、融合、段位過濾：這些沒有 loss
-- loss 與 Top-1 方向相反時：loss 降但 g100 big Top-1 掉超過 1 個百分點（約 2 倍標準誤），以 Top-1 為準
+- loss 與 Top-1 方向相反時：loss 降但 g10 big Top-1 掉超過 1 個百分點（約 2 倍標準誤），以 Top-1 為準
 
 ## 怎麼畫
 
 ```bash
 # 1. 每個 epoch × 評分集算 loss 與準確率（3070 Ti 約 75 分鐘）
 python scripts/epoch_sweep.py --run runs/<名稱> \
-    --eval-dirs data/interim/local_eval_g100_big data/interim/local_eval_g30_big \
+    --eval-dirs data/interim/local_eval_g30_big data/interim/local_eval_g10_big data/interim/local_eval_g5_big \
     --out runs/<名稱>/sweep.csv
 
 # 2. 畫圖：上排 loss、下排 Top-1，每欄一個評分集，圓圈是每個 run 的最佳 epoch
@@ -59,7 +59,8 @@ python scripts/plot_sweep.py runs/a/sweep.csv runs/b/sweep.csv --labels baseline
 
 | 評分集 | gallery | 題數 | 用途 |
 |---|---:|---:|---|
-| **g100 big、g30 big** | 100、30 | 2,000，全部 5 盤 | **主要比較**，標準誤約 ±0.6 |
+| **g30 big、g10 big、g5 big** | 30、10、5 | 2,000，全部 5 盤 | **主要比較**，標準誤約 ±0.6～0.8 |
+| g100 big | 100 | 2,000，全部 5 盤 | 舊的主要比較；Top-1 已達 99%，只用來對照舊數字 |
 | g100 | 100 | 400 | 預期排行榜分數，已飽和 |
 | g30、g10、g7、g5、g1 | 30～1 | 400 | 看 gallery 變少時的趨勢 |
 
