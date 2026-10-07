@@ -57,10 +57,30 @@
 
 歷史手數還沒測
 
-### CNN 和 Transformer 結合的問題
+### CNN 和 Transformer 結合的問題　🔧
 
-參數太多容易過擬合。
-改成取「落子點」的特徵 + 全盤平均，參數降到約 700 萬。
+**問題**：CNN 輸出層把 19 × 19 × 128 攤平後接一個 Linear 壓到 256 維，光這層就 1,180 萬參數（佔 CNN 部分八成以上），容易過擬合。
+
+**改法**：`model.board_projection` 三選一，程式在 [encoder.py](../src/gowho/models/encoder.py)。
+
+| 選項 | 做法 | 投影層參數 | 模型合計（不含 ArcFace） |
+|---|---|---:|---:|
+| `flatten`（預設，原本做法） | 整張特徵圖攤平 → Linear | 1,183 萬 | 1,739 萬 |
+| `bottleneck` | 先 1×1 卷積壓到 16 通道，再攤平 → Linear；保留位置資訊 | 148 萬 | 704 萬 |
+| `landing_point` | **落子點**那一格的 128 維特徵 + **全盤池化**，接 Linear，再加落子點的位置嵌入（pass 給零向量） | 約 19 萬 | 約 575 萬 |
+
+`landing_point` 的全盤池化用 `model.global_pool` 選：`mean`（全盤平均）、`mean_max`（平均 + 最大，預設）、`attention`（4 張權重圖加權平均）、`coarse`（壓到 8 通道、5 × 5）。
+落子點從輸入的第 18 層（實際落子）讀出，不用改資料流程。
+
+**狀態**：程式已完成，只跑過 smoke 測試，**還沒完整訓練**。預設仍是 `flatten`。
+
+**怎麼驗證**：用 [landing_point.yaml](../configs/landing_point.yaml)、[bottleneck.yaml](../configs/bottleneck.yaml) 各訓練一次（只改這一項），和 `flatten` baseline 比：
+
+- train loss 和 val loss 的差距（過擬合有沒有變小）
+- g30／g10／g5 big 的 Top-1
+- 畫圖：`scripts/plot_runs.py`
+
+贏了再改成 `baseline_cnn.yaml` 的預設值。指令見 [commands.md](commands.md)。
 
 ---
 
