@@ -24,6 +24,9 @@ class FeatureSpec:
     # None = white games sample like black ones; 0 = white games only show the
     # model their middle game and endgame.
     white_opening_fraction: float | None = None
+    # Where white's opening ends, in plies; None = same as opening_moves. Lets
+    # white skip only the first 30 plies while black keeps its 60-ply split.
+    white_opening_moves: int | None = None
     orientation: str = "none"
     real_move_positions: bool = False
     history_planes: int = N_HISTORY
@@ -36,6 +39,7 @@ class FeatureSpec:
             opening_moves=cfg.dotted("features.opening_moves", 60),
             opening_fraction=cfg.dotted("features.opening_fraction", 0.5),
             white_opening_fraction=cfg.dotted("features.white_opening_fraction", None),
+            white_opening_moves=cfg.dotted("features.white_opening_moves", None),
             orientation=cfg.dotted("features.orientation", "none"),
             real_move_positions=cfg.dotted("features.real_move_positions", False),
             history_planes=cfg.dotted("features.history_planes", N_HISTORY),
@@ -46,6 +50,11 @@ class FeatureSpec:
         if me_is_black or self.white_opening_fraction is None:
             return self.opening_fraction
         return self.white_opening_fraction
+
+    def opening_moves_for(self, me_is_black: bool) -> int:
+        if me_is_black or self.white_opening_moves is None:
+            return self.opening_moves
+        return self.white_opening_moves
 
     def as_dict(self) -> dict:
         return asdict(self)
@@ -81,7 +90,7 @@ def game_frames(
             me_is_black,
             spec.k_plies,
             rng,
-            opening_moves=spec.opening_moves,
+            opening_moves=spec.opening_moves_for(me_is_black),
             opening_fraction=spec.opening_fraction_for(me_is_black),
         )
     )

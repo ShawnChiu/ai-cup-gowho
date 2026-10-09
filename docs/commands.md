@@ -129,6 +129,33 @@ python scripts/fusion_sweep.py --checkpoint runs/<名稱>/checkpoints/<檔名>.p
 
 兩個腳本都有 `--split`、`--batch-size`、`--ply-samples`、`--seed`、`--out`。
 
+## 黑白棋取樣對照
+
+候選庫與題目只有黑棋，訓練資料黑白各半。三組只改「用哪些棋」，模型都用 [color_v2.yaml](../configs/color_v2.yaml)（`landing_point` + `captures`）：
+
+```bash
+python -m gowho.cli train --config configs/color_v2.yaml --set run.name=color2_both       --set train.epochs=10
+python -m gowho.cli train --config configs/color_v2.yaml --set run.name=color2_white_late --set train.epochs=10     --set features.white_opening_fraction=0 --set features.white_opening_moves=30
+python -m gowho.cli train --config configs/color_v2.yaml --set run.name=color2_black      --set train.epochs=10 --set train.colors=black
+```
+
+| 設定 | 預設 | 說明 |
+|---|---|---|
+| `train.colors` | `both` | `black`：只用黑棋，約 31 萬盤，每個 epoch 步數只有一半（給 2 倍 epoch 步數才相近） |
+| `features.white_opening_fraction` | `null` | 白棋的開局取樣比例；`null` 跟黑棋相同，`0` 完全不抽開局 |
+| `features.white_opening_moves` | `null` | 白棋開局到第幾手（棋盤手數）；`null` 跟 `opening_moves`（60）相同 |
+
+兩個 `white_*` 都存進 checkpoint。評分集全是黑棋，三組評估時抽法相同，可以直接比。
+
+訓練完各跑 sweep，再看 attention 落在哪些手數：
+
+```bash
+python -m gowho.cli attention-stats --config configs/color_v2.yaml --set run.name=color2_both   # → runs/<名稱>/attention.csv
+```
+
+`attention-stats` 從 val 玩家黑白各抽 1,000 盤（`attention.games_per_color`），把每層 attention 依實際手數分段（`attention.ply_bins`，預設 `[0, 30, 60, 100, 150, 200, 250]`）。
+看 `lift`（attention 比例 ÷ token 比例），大於 1 代表比抽到的份量更受重視；三組之間比**黑棋**那幾列。
+
 ## 其他
 
 ```bash

@@ -500,6 +500,7 @@ def test_resumed_run_does_not_replay_the_game_order(cfg, monkeypatch):
             "model": {"board_projection": "landing_point"},
             "features": {"situation": "captures"},
         },
+        {"features": {"white_opening_fraction": 0, "white_opening_moves": 10}},
     ],
 )
 def test_new_options_survive_the_checkpoint_round_trip(cfg, overrides):
@@ -508,6 +509,7 @@ def test_new_options_survive_the_checkpoint_round_trip(cfg, overrides):
     model, spec = load_checkpoint(train_model(cfg), torch.device("cpu"))
 
     assert spec.situation == cfg["features"].get("situation", "none")
+    assert spec.white_opening_moves == cfg["features"].get("white_opening_moves")
     board = model.encoder.board
     assert board.projection_kind == cfg["model"].get("board_projection", "flatten")
     embeddings = encode_sgfs(
@@ -550,6 +552,31 @@ def test_white_games_can_use_their_own_opening_fraction():
     # Checkpoints written before the field existed load as "same as black".
     assert FeatureSpec.from_dict({"k_plies": 4}).white_opening_fraction is None
 
+
+def test_white_games_can_end_their_opening_earlier():
+    spec = FeatureSpec(
+        k_plies=8,
+        opening_moves=20,
+        opening_fraction=0.5,
+        white_opening_fraction=0,
+        white_opening_moves=10,
+    )
+    black_plies, white_plies = [], []
+    for seed in range(20):
+        rng = np.random.default_rng(seed)
+        black_plies.append(
+            game_frames(_moves(0), True, spec, rng, augment=False, return_plies=True)[1]
+        )
+        white_plies.append(
+            game_frames(_moves(0), False, spec, rng, augment=False, return_plies=True)[1]
+        )
+    white = np.concatenate(white_plies)
+    # White skips only its first 10 plies, so 10..19 is still in play.
+    assert (white >= 10).all()
+    assert ((white >= 10) & (white < 20)).any()
+    # Black keeps the 20-ply split: half of every draw from the opening.
+    assert all((plies < 20).sum() == 4 for plies in black_plies)
+    assert FeatureSpec.from_dict({"k_plies": 4}).white_opening_moves is None
 
 
 def test_training_can_keep_only_black_games(cfg, monkeypatch):

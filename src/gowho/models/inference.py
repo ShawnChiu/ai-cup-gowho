@@ -158,7 +158,7 @@ def encode_sgfs(
                     me_is_black,
                     spec.k_plies,
                     rng,
-                    opening_moves=spec.opening_moves,
+                    opening_moves=spec.opening_moves_for(me_is_black),
                     opening_fraction=spec.opening_fraction_for(me_is_black),
                 )
                 for transform in transforms:
