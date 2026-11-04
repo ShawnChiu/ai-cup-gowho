@@ -248,6 +248,18 @@ def cmd_train(cfg) -> None:
     train_model(cfg)
 
 
+def _handicaps(sgfs, label: str) -> list[int]:
+    """The HD tag of every SGF; a record without one is an error, not a guess."""
+    from .sgf import parse_handicap
+
+    values = [parse_handicap(sgf) for sgf in sgfs]
+    if any(value is None for value in values):
+        raise SystemExit(
+            f"{label}: an SGF has no HD tag; rebuild the eval set from an HD-aware store"
+        )
+    return values
+
+
 def cmd_cnn_eval(cfg) -> None:
     """Evaluate a trained CNN/Transformer by prototype similarity."""
     import torch
@@ -342,6 +354,16 @@ def cmd_cnn_eval(cfg) -> None:
             cnn_weight=cfg.dotted("ensemble.cnn_weight", 0.5),
             normalize=cfg.dotted("ensemble.normalize", True),
         )
+    hd_weight = cfg.dotted("eval.hd_prior_weight", 0.0)
+    if hd_weight:
+        from .matching import apply_handicap_prior, handicap_log_likelihood
+
+        loglik = handicap_log_likelihood(
+            [_handicaps(games, "questions") for games in question_sgfs],
+            [_handicaps(gallery["sgf_content"], "candidates") for _, gallery in galleries],
+            prior_strength=cfg.dotted("eval.hd_prior_strength", 2.0),
+        )
+        scores = apply_handicap_prior(scores, loglik, hd_weight)
     if cfg.dotted("eval.rank_filter", False):
         from .matching import filter_by_rank
 

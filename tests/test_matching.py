@@ -133,3 +133,34 @@ def test_ngram_score_rejects_unknown_query_aggregation():
 
     with pytest.raises(ValueError, match="query_aggregation"):
         matcher.score([["(;SZ[19];B[aa])"]], "median")
+
+
+def test_handicap_log_likelihood_matches_a_hand_computed_example():
+    # rates 1/4 and 0, mean 1/8; with s=2: p0 = (1 + 0.25) / 6, p1 = 0.25 / 6
+    gallery = [[1, 0, 0, 0], [0, 0, 0, 0]]
+    query = [[1, 0], [0, 3, 0]]  # HD[3] counts as "not a handicap game"
+    loglik = M.handicap_log_likelihood(query, gallery, prior_strength=2.0)
+
+    p = np.array([1.25 / 6, 0.25 / 6])
+    expected = np.stack([np.log(p) + np.log(1 - p), 3 * np.log(1 - p)])
+    np.testing.assert_allclose(loglik, expected, rtol=1e-6)
+    assert loglik.shape == (2, 2)
+
+
+def test_handicap_prior_with_zero_weight_leaves_scores_alone():
+    scores = np.array([[0.3, -0.1, 0.2]])
+    loglik = M.handicap_log_likelihood([[1, 1]], [[1], [0], [0, 1]])
+    assert M.apply_handicap_prior(scores, loglik, 0.0) is scores
+    adjusted = M.apply_handicap_prior(scores, loglik, 0.5)
+    np.testing.assert_allclose(adjusted, scores + 0.5 * loglik)
+
+
+def test_handicap_rates_of_zero_or_one_stay_finite():
+    gallery = [[0, 0, 0], [1, 1, 1], [1, 0, 0]]
+    loglik = M.handicap_log_likelihood([[1, 1, 1], [0, 0, 0]], gallery)
+    assert np.isfinite(loglik).all()
+    # the always-handicap candidate fits the all-HD[1] query best, and vice versa
+    assert np.argmax(loglik[0]) == 1
+    assert np.argmax(loglik[1]) == 0
+    # no candidate ever took a handicap: the clip, not the smoothing, keeps it finite
+    assert np.isfinite(M.handicap_log_likelihood([[1]], [[0], [0, 0]])).all()

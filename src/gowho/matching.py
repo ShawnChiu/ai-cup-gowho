@@ -4,7 +4,7 @@ This stage matters as much as the encoder. The same embeddings can gain several
 points of Top-5 purely from how query and gallery games are pooled and how the
 resulting score matrix is normalised, and none of it needs retraining.
 
-Four ideas live here, cheapest first:
+Five ideas live here, cheapest first:
 
 * **pooling** -- averaging a candidate's gallery games into one prototype is the
   obvious move, but scoring every query game against every gallery game and
@@ -14,6 +14,9 @@ Four ideas live here, cheapest first:
 * **rank prior** -- a rank head reduces 400 candidates to an effective ~40.
   Applied as a soft log-probability bonus, never a hard filter, so a wrong rank
   prediction costs a little accuracy instead of removing the answer entirely;
+* **handicap prior** -- how often a player takes black with no komi (``HD[1]``)
+  is a habit that shows in their gallery; a smoothed Bernoulli log-likelihood
+  of the query's HD tags is added as a soft bonus, like the rank prior;
 * **balanced assignment** -- the Public set has 400 questions and 400 candidates.
   *If* the organisers made that a bijection, Sinkhorn balancing beats independent
   argmax. This is an untested guess about the data; verify it against the
@@ -21,6 +24,8 @@ Four ideas live here, cheapest first:
 """
 
 from __future__ import annotations
+
+from collections.abc import Sequence
 
 import numpy as np
 
@@ -107,6 +112,54 @@ def apply_rank_prior(
             is exactly what we do not want.
     """
     return scores + weight * query_rank_logprob[:, candidate_rank]
+
+
+def handicap_log_likelihood(
+    query_hd: Sequence[Sequence[int]],
+    gallery_hd: Sequence[Sequence[int]],
+    prior_strength: float = 2.0,
+) -> np.ndarray:
+    """Log-likelihood of each question's HD tags under each candidate's handicap rate.
+
+    Only ``HD == 1`` counts as a handicap game; ``HD >= 2`` records have no setup
+    stones and are treated like ``HD == 0``. A candidate's rate is smoothed
+    towards the mean rate of all candidates,
+    ``p_c = (k_c + s * m) / (n_c + s)``, so a gallery with no handicap games
+    still gives a finite penalty rather than ``-inf``.
+
+    Args:
+        query_hd: one sequence of HD values per question.
+        gallery_hd: one sequence of HD values per candidate.
+        prior_strength: ``s``, the pseudo-count pulling each rate towards ``m``.
+
+    Returns:
+        ``(n_questions, n_candidates)`` summed ``log p_c`` / ``log(1 - p_c)``.
+    """
+    if prior_strength < 0:
+        raise ValueError(f"prior_strength must be non-negative, got {prior_strength}")
+    taken = np.array([np.count_nonzero(np.asarray(g) == 1) for g in gallery_hd], dtype=np.float64)
+    played = np.array([len(g) for g in gallery_hd], dtype=np.float64)
+    if np.any(played == 0):
+        raise ValueError("a candidate has no gallery games")
+    mean_rate = float(np.mean(taken / played))
+    rate = (taken + prior_strength * mean_rate) / (played + prior_strength)
+    # Only reachable when no candidate (or every one) ever took a handicap.
+    rate = np.clip(rate, 1e-6, 1 - 1e-6)
+
+    q_taken = np.array([np.count_nonzero(np.asarray(q) == 1) for q in query_hd], dtype=np.float64)
+    q_other = np.array([len(q) for q in query_hd], dtype=np.float64) - q_taken
+    return (
+        q_taken[:, None] * np.log(rate)[None, :] + q_other[:, None] * np.log1p(-rate)[None, :]
+    ).astype(np.float32)
+
+
+def apply_handicap_prior(scores: np.ndarray, loglik: np.ndarray, weight: float) -> np.ndarray:
+    """``scores + weight * loglik``; ``weight == 0`` returns ``scores`` unchanged."""
+    if weight == 0:
+        return scores
+    if loglik.shape != scores.shape:
+        raise ValueError(f"loglik has shape {loglik.shape}, scores {scores.shape}")
+    return scores + weight * loglik
 
 
 def filter_by_rank(

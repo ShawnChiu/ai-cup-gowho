@@ -74,3 +74,7 @@ eval:
   # Ply sampling is random, so one draw per game is a noisy embedding. Raise
   # this to average several draws at a proportional cost in time.
   ply_samples: 1
+  # Soft bonus from each candidate's handicap (HD[1]) rate, applied after the
+  # n-gram fusion. 0 disables it; needs SGFs that carry HD tags.
+  hd_prior_weight: 0.0
+  hd_prior_strength: 2.0
