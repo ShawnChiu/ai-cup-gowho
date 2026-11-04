@@ -79,6 +79,14 @@ def build_local_eval(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     meta = store.meta
+    has_hd = "hd" in meta.columns
+
+    def sgf_of(row) -> str:
+        # Stores packed before HD was kept, and records without the tag (-1),
+        # produce the old tag-less SGF, so their mock sets stay byte-identical.
+        hd = int(meta.at[row, "hd"]) if has_hd else -1
+        return moves_to_sgf(store.moves(row), handicap=None if hd < 0 else hd)
+
     pool = meta[meta["color"] == "B"] if black_only else meta
     pool = pool[pool["player_idx"].isin(candidate_players)]
 
@@ -108,7 +116,7 @@ def build_local_eval(
                 {
                     "game_id": meta.at[row, "game_id"],
                     "player_id": meta.at[row, "player_id"],
-                    "sgf_content": moves_to_sgf(store.moves(row)),
+                    "sgf_content": sgf_of(row),
                     "color": meta.at[row, "color"],
                 }
             )
@@ -141,7 +149,7 @@ def build_local_eval(
             for slot in range(1, MAX_QUERY_GAMES + 1):
                 if slot <= size:
                     game_row = picked[slot - 1]
-                    row[f"sgf_{slot}"] = moves_to_sgf(store.moves(game_row))
+                    row[f"sgf_{slot}"] = sgf_of(game_row)
                     row[f"color_{slot}"] = meta.at[game_row, "color"]
                 else:
                     row[f"sgf_{slot}"] = ""
