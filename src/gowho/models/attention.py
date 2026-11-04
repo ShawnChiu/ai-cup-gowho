@@ -17,7 +17,7 @@ import torch
 
 from ..data import GameStore
 from .model import GoWhoModel
-from .spec import FeatureSpec, game_frames
+from .spec import FeatureSpec, game_frames, store_handicaps
 
 PLY_BINS = (0, 30, 60, 100, 150, 200, 250)
 
@@ -56,6 +56,7 @@ def attention_stats(
     edges = np.asarray(ply_bins)
     labels = _bin_labels(ply_bins)
     is_black = (store.meta["color"].to_numpy() == "B")[rows]
+    handicaps = store_handicaps(store.meta, np.asarray(rows), spec)
     # (colour, layer) -> [attention mass per bin, token count per bin, games]
     totals: dict[tuple[str, str], list] = {}
 
@@ -94,7 +95,13 @@ def attention_stats(
             black = bool(is_black[index])
             rng = np.random.default_rng(seed + int(row))
             planes, sampled = game_frames(
-                store.moves(int(row)), black, spec, rng, augment=False, return_plies=True
+                store.moves(int(row)),
+                black,
+                spec,
+                rng,
+                augment=False,
+                return_plies=True,
+                handicap=None if handicaps is None else int(handicaps[index]),
             )
             frames.append(planes)
             plies.append(sampled)

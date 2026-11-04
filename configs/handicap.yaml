@@ -1,0 +1,9 @@
+inherits: color_v2.yaml
+
+# color_v2 plus one constant input plane that is 1 for an HD[1] game (white
+# gave black the first move without komi). Needs a store with the hd column.
+features:
+  handicap_plane: true
+
+run:
+  name: handicap

@@ -156,3 +156,30 @@ def test_influence_planes_split_the_board_between_the_two_sides():
 def test_unknown_situation_is_rejected():
     with pytest.raises(ValueError, match="situation"):
         F.num_channels(situation="territory")
+
+
+def test_handicap_plane_adds_one_channel_after_everything_else():
+    assert F.num_channels(situation="captures", handicap_plane=True) == (
+        F.num_channels(situation="captures") + 1
+    )
+    # The played-move plane does not move, so the encoder finds it where it was.
+    assert F.played_channel() == F.C_PLAYED
+
+
+@pytest.mark.parametrize("handicap,expected", [(1, 1.0), (0, 0.0), (3, 0.0)])
+def test_handicap_plane_is_on_only_for_hd1(handicap, expected):
+    moves = simple_game()
+    plies = np.array([0, 10], np.int32)
+    plain = F.game_planes(moves, plies, me_is_black=True, situation="captures")
+    x = F.game_planes(
+        moves,
+        plies,
+        me_is_black=True,
+        situation="captures",
+        handicap_plane=True,
+        handicap=handicap,
+    )
+
+    assert x.shape == (2, plain.shape[1] + 1, 19, 19)
+    np.testing.assert_array_equal(x[:, :-1], plain)
+    assert np.all(x[:, -1] == expected)

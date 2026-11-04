@@ -7,7 +7,7 @@ import torch
 from torch.utils.data import Dataset
 
 from ..data import GameStore
-from .spec import FeatureSpec, game_frames
+from .spec import FeatureSpec, game_frames, store_handicaps
 
 
 class GameDataset(Dataset):
@@ -39,6 +39,7 @@ class GameDataset(Dataset):
         player_idx = meta["player_idx"].to_numpy()[self.rows]
         self.classes = np.array([player_classes[int(p)] for p in player_idx], dtype=np.int64)
         self.rank_idx = meta["rank_idx"].to_numpy().astype(np.int64)[self.rows]
+        self.handicaps = store_handicaps(meta, self.rows, self.spec)
 
     def __len__(self) -> int:
         return len(self.rows)
@@ -56,6 +57,7 @@ class GameDataset(Dataset):
             rng,
             augment=self.augment,
             return_plies=self.spec.real_move_positions,
+            handicap=None if self.handicaps is None else int(self.handicaps[index]),
         )
         if self.spec.real_move_positions:
             planes, plies = frames

@@ -633,3 +633,54 @@ def test_attention_stats_shares_add_up_per_colour_and_layer(cfg, store_dir):
     assert set(table["color"]) == {"B", "W"}
     sums = table.groupby(["color", "layer"])[["attention_share", "token_share"]].sum()
     np.testing.assert_allclose(sums.to_numpy(), 1.0, atol=1e-5)
+
+
+def _with_hd(store_dir, hd):
+    meta = pd.read_parquet(store_dir / "meta.parquet")
+    meta["hd"] = np.asarray(hd, dtype=np.int8)
+    meta.to_parquet(store_dir / "meta.parquet", index=False)
+
+
+def test_handicap_plane_trains_and_encodes(cfg, store_dir):
+    _with_hd(store_dir, [1, 0, 0, 1, 3, 0])
+    cfg["features"]["handicap_plane"] = True
+    model, spec = load_checkpoint(train_model(cfg), torch.device("cpu"))
+
+    assert spec.handicap_plane
+    kwargs = {"spec": spec, "device": torch.device("cpu")}
+    even = encode_sgfs(model, [moves_to_sgf(_moves(0), handicap=0)], **kwargs)
+    given = encode_sgfs(model, [moves_to_sgf(_moves(0), handicap=1)], **kwargs)
+    assert even.shape == (1, 16)
+    assert not np.allclose(even, given)
+    # No tag is not the same as HD[0]: the model would be told a guess.
+    with pytest.raises(ValueError, match="HD"):
+        encode_sgfs(model, [moves_to_sgf(_moves(0))], **kwargs)
+
+
+def test_handicap_plane_needs_the_store_hd_column(cfg):
+    cfg["features"]["handicap_plane"] = True
+    with pytest.raises(ValueError, match="hd column"):
+        train_model(cfg)
+
+
+def test_handicap_plane_refuses_untagged_store_rows(store_dir):
+    _with_hd(store_dir, [1, 0, -1, 0, 0, 0])
+    store = GameStore.open(store_dir)
+    spec = FeatureSpec(k_plies=4, opening_moves=8, handicap_plane=True)
+    with pytest.raises(ValueError, match="no HD tag"):
+        GameDataset(store, np.arange(N_GAMES), {0: 0, 1: 1}, spec=spec)
+
+
+def test_handicap_frames_follow_the_store(store_dir):
+    _with_hd(store_dir, [1, 0, 0, 0, 0, 0])
+    store = GameStore.open(store_dir)
+    spec = FeatureSpec(k_plies=4, opening_moves=8, handicap_plane=True)
+    dataset = GameDataset(store, np.arange(2), {0: 0, 1: 1}, spec=spec, augment=False)
+
+    assert dataset[0][0].shape[1] == num_channels(handicap_plane=True)
+    assert bool((dataset[0][0][:, -1] == 1).all())
+    assert bool((dataset[1][0][:, -1] == 0).all())
+
+
+def test_old_spec_dicts_load_without_the_handicap_plane():
+    assert FeatureSpec.from_dict({"k_plies": 4}).handicap_plane is False

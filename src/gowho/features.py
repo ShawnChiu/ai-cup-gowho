@@ -64,11 +64,13 @@ def situation_channels(situation: str = "none") -> int:
     return SITUATION_CHANNELS[situation]
 
 
-def num_channels(history_planes: int = N_HISTORY, situation: str = "none") -> int:
-    """Return the input channel count for a chosen history length and situation."""
+def num_channels(
+    history_planes: int = N_HISTORY, situation: str = "none", handicap_plane: bool = False
+) -> int:
+    """Return the input channel count for a chosen history length, situation and handicap."""
     if history_planes < 0:
         raise ValueError("history_planes must be non-negative")
-    return C_HISTORY + history_planes + 6 + situation_channels(situation)
+    return C_HISTORY + history_planes + 6 + situation_channels(situation) + int(handicap_plane)
 
 
 def played_channel(history_planes: int = N_HISTORY) -> int:
@@ -274,6 +276,8 @@ def game_planes(
     transform: int = 0,
     history_planes: int = N_HISTORY,
     situation: str = "none",
+    handicap_plane: bool = False,
+    handicap: int = 0,
 ) -> np.ndarray:
     """Build input planes for one game at the given plies.
 
@@ -286,9 +290,16 @@ def game_planes(
             :func:`canonical_transform` or a random augmentation.
         situation: extra planes appended after the base layout, one of
             :data:`SITUATION_CHANNELS`.
+        handicap_plane: append one last constant plane, 1 when the game was
+            played with ``HD[1]`` (white gave black the first move without
+            komi) and 0 otherwise. ``HD[2]`` and up are 0 too: those records
+            carry no handicap stones, so the board they replay is not the real
+            one anyway, and the official questions never have them.
+        handicap: the game's ``HD[n]`` value; only read with ``handicap_plane``.
 
     Returns:
-        ``(len(plies), num_channels(history_planes, situation), 19, 19)`` float32.
+        ``(len(plies), num_channels(history_planes, situation, handicap_plane), 19, 19)``
+        float32.
     """
     moves = apply_d4(np.ascontiguousarray(moves, dtype=np.uint16), transform)
     plies = np.ascontiguousarray(plies, dtype=np.int32)
@@ -301,7 +312,7 @@ def game_planes(
         raise ValueError("ply index past the end of the game")
 
     boards, kos = snapshots(moves, plies)
-    channels = num_channels(history_planes, situation)
+    channels = num_channels(history_planes, situation, handicap_plane)
     out = np.zeros((len(plies), channels, NUM_POINTS), dtype=np.float32)
     _fill_planes(boards, kos, plies, moves, me, out, history_planes)
     if situation != "none":
@@ -316,6 +327,8 @@ def game_planes(
             _INF_POINTS,
             _INF_WEIGHTS,
         )
+    if handicap_plane and handicap == 1:
+        out[:, -1] = 1.0
     return out.reshape(len(plies), channels, BOARD_SIZE, BOARD_SIZE)
 
 

@@ -26,7 +26,7 @@ def _model_kwargs(cfg) -> dict:
     # there cannot leave the model expecting different inputs.
     spec = FeatureSpec.from_config(cfg)
     return {
-        "in_channels": num_channels(spec.history_planes, spec.situation),
+        "in_channels": num_channels(spec.history_planes, spec.situation, spec.handicap_plane),
         "embedding_dim": cfg.dotted("model.embedding_dim", 256),
         "cnn_channels": cfg.dotted("model.cnn_channels", 128),
         "cnn_blocks": cfg.dotted("model.cnn_blocks", 8),
@@ -41,8 +41,8 @@ def _model_kwargs(cfg) -> dict:
         "sequence_pooling": cfg.dotted("model.sequence_pooling", "mean"),
         "board_projection": cfg.dotted("model.board_projection", "flatten"),
         "global_pool": cfg.dotted("model.global_pool", "mean_max"),
-        # Situation planes go after the played-move plane, so it is no longer
-        # the last channel once they are on.
+        # Situation and handicap planes go after the played-move plane, so it
+        # is no longer the last channel once they are on.
         "played_channel": played_channel(spec.history_planes),
     }
 
