@@ -15,8 +15,9 @@ candidates ranked by the Sinkhorn-balanced scores (``gowho.matching.sinkhorn``
 defaults), so a candidate another question clearly owns sinks down the list.
 
     python scripts/predict_official.py \
-        --checkpoint runs/color2_both_ep20/checkpoints/step_00428000.pt \
-        --tests-dir data/raw_tests_20261030_extract/tests --ngram-weight 0.15 \
+        --checkpoint runs/handicap_ep20/checkpoints/step_00482000.pt \
+        --tests-dir data/raw_tests_20261030_extract/tests \
+        --ngram-weight 0.2 --hd-prior-weight 0.05 --hungarian \
         --out runs/submissions/submission.csv
 """
 
