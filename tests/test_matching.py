@@ -164,3 +164,26 @@ def test_handicap_rates_of_zero_or_one_stay_finite():
     assert np.argmax(loglik[1]) == 0
     # no candidate ever took a handicap: the clip, not the smoothing, keeps it finite
     assert np.isfinite(M.handicap_log_likelihood([[1]], [[0], [0, 0]])).all()
+
+
+def test_ngram_own_moves_matches_colour_and_ignores_the_opponent():
+    matcher = OpeningNgramMatcher(min_df=1, own_moves=True).fit(
+        {
+            # "a" plays aa/cc as black; "b" plays the same points as white
+            "a": ["(;SZ[19];B[aa];W[pp];B[cc];W[qq])"],
+            "b": ["(;SZ[19];B[pp];W[aa];B[qq];W[cc])"],
+        },
+        {"a": ["B"], "b": ["W"]},
+    )
+    # same own moves as "a", different opponent moves
+    black = matcher.score([["(;SZ[19];B[aa];W[dd];B[cc];W[ee])"]], question_colors=[["B"]])
+    white = matcher.score([["(;SZ[19];B[dd];W[aa];B[ee];W[cc])"]], question_colors=[["W"]])
+    assert np.argmax(black) == 0
+    assert np.argmax(white) == 1
+    assert black[0, 1] == 0.0
+
+
+def test_ngram_own_moves_needs_colours():
+    matcher = OpeningNgramMatcher(min_df=1, own_moves=True)
+    with pytest.raises(ValueError, match="colour"):
+        matcher.fit({"a": ["(;SZ[19];B[aa])"]})

@@ -1,0 +1,6 @@
+inherits: ngram.yaml
+
+# Mixed-colour galleries (the added official test set): n-gram over the
+# player's own moves only, each token tagged with their colour.
+ngram:
+  own_moves: true
