@@ -12,6 +12,12 @@ unless both baselines are on screen.
 Results are always broken down by query size: a correct pipeline must do better
 with 20 query games than with 5, and a flat or inverted curve means the
 aggregation stage is broken regardless of what the headline says.
+
+Accuracy saturates -- the CNN sits at 99% Top-1 on gallery 100 -- so checkpoints
+are compared on :func:`retrieval_loss` instead: the cross-entropy of the right
+candidate under a softmax over the pool. It is continuous, so it still separates
+two models that answer the same questions correctly, and it is measured on
+unseen candidates, unlike the training and holdout losses.
 """
 
 from __future__ import annotations
@@ -33,6 +39,7 @@ class EvalResult:
     n_candidates: int
     k: int = 5
     by_query_size: dict[int, dict[str, float]] = field(default_factory=dict)
+    loss: float | None = None  # mean retrieval_loss, when the caller supplied one
 
     @property
     def random_topk(self) -> float:
@@ -40,20 +47,48 @@ class EvalResult:
         return self.k / self.n_candidates
 
     def __str__(self) -> str:
+        loss = "" if self.loss is None else f"Loss {self.loss:.4f}   "
         lines = [
             f"Top-1 {self.top1:6.2%}   Top-{self.k} {self.top5:6.2%}   "
-            f"Score {self.score:.4f}   "
+            f"Score {self.score:.4f}   {loss}"
             f"(n={self.n_questions}, {self.n_candidates} candidates, "
             f"random Top-{self.k} = {self.random_topk:.2%})"
         ]
         for size in sorted(self.by_query_size):
             row = self.by_query_size[size]
+            loss = f"Loss {row['loss']:.4f}  " if "loss" in row else ""
             lines.append(
                 f"  {size:>2} query games: Top-1 {row['top1']:6.2%}  "
                 f"Top-{self.k} {row['top5']:6.2%}  "
-                f"Score {row['score']:.4f}  (n={int(row['n'])})"
+                f"Score {row['score']:.4f}  {loss}(n={int(row['n'])})"
             )
         return "\n".join(lines)
+
+
+def retrieval_loss(
+    scores: np.ndarray,
+    candidate_ids: np.ndarray,
+    truth: np.ndarray,
+    scale: float,
+) -> np.ndarray:
+    """Per-question cross-entropy of the correct candidate, ``(n_questions,)``.
+
+    ``scale * scores`` are the logits of a softmax over the candidate pool, so
+    for cosine scores pass the model's ArcFace scale: the loss is then the one
+    the identity head trains on, minus the margin, against unseen players.
+    Random scores over 400 candidates give ``ln(400) ~ 5.99``. Only meaningful
+    for scores on one fixed scale -- not for fused z-scores or a rank filter's
+    ``-inf`` entries.
+    """
+    column = {player: i for i, player in enumerate(candidate_ids)}
+    missing = [player for player in truth if player not in column]
+    if missing:
+        raise ValueError(f"{len(missing)} answer(s) are not among the candidates")
+    logits = scale * np.asarray(scores, dtype=np.float64)
+    peak = logits.max(axis=1, keepdims=True)
+    log_norm = peak[:, 0] + np.log(np.exp(logits - peak).sum(axis=1))
+    correct = logits[np.arange(len(truth)), [column[player] for player in truth]]
+    return log_norm - correct
 
 
 def top_k_accuracy(
@@ -62,6 +97,7 @@ def top_k_accuracy(
     truth: np.ndarray,
     query_sizes: np.ndarray | None = None,
     k: int = 5,
+    loss: np.ndarray | None = None,
 ) -> EvalResult:
     """Score a ``(n_questions, n_candidates)`` similarity matrix.
 
@@ -71,6 +107,10 @@ def top_k_accuracy(
         truth: correct ``player_id`` per question.
         query_sizes: per-question query game count, for the breakdown.
         k: cutoff for the headline metric.
+        loss: per-question :func:`retrieval_loss`, averaged alongside the
+            accuracies. Passed in rather than computed, because the scores
+            being ranked (fused, rank-filtered) need not be the ones a loss
+            makes sense on.
     """
     if scores.shape[1] != len(candidate_ids):
         raise ValueError(
@@ -99,6 +139,11 @@ def top_k_accuracy(
         n_candidates=scores.shape[1],
         k=k,
     )
+    if loss is not None:
+        loss = np.asarray(loss)
+        if loss.shape != (len(truth),):
+            raise ValueError(f"loss has shape {loss.shape}, expected ({len(truth)},)")
+        result.loss = float(loss.mean())
 
     if query_sizes is not None:
         for size in np.unique(query_sizes):
@@ -109,6 +154,8 @@ def top_k_accuracy(
                 "score": float(question_scores[mask].mean()),
                 "n": float(mask.sum()),
             }
+            if loss is not None:
+                result.by_query_size[int(size)]["loss"] = float(loss[mask].mean())
     return result
 
 

@@ -1,9 +1,54 @@
 import numpy as np
 import pytest
 
-from gowho.evaluate import RANDOM_TOP5, accuracy_by_group, top_k_accuracy, top_k_table
+from gowho.evaluate import (
+    RANDOM_TOP5,
+    accuracy_by_group,
+    retrieval_loss,
+    top_k_accuracy,
+    top_k_table,
+)
 
 RANK_WEIGHTS = [1.0, np.exp(-1), np.exp(-2), np.exp(-3), np.exp(-4)]
+
+
+def test_retrieval_loss_bounds():
+    candidates = np.array([f"p{i}" for i in range(400)])
+    truth = np.array(["p3", "p7"])
+
+    flat = retrieval_loss(np.zeros((2, 400)), candidates, truth, scale=32.0)
+    np.testing.assert_allclose(flat, np.log(400))
+
+    sure = np.full((2, 400), -1.0)
+    sure[0, 3] = sure[1, 7] = 1.0
+    assert np.all(retrieval_loss(sure, candidates, truth, scale=32.0) < 1e-20)
+
+    # Confidently wrong costs far more than knowing nothing.
+    wrong = np.full((2, 400), -1.0)
+    wrong[:, 0] = 1.0
+    assert np.all(retrieval_loss(wrong, candidates, truth, scale=32.0) > np.log(400))
+
+    with pytest.raises(ValueError, match="not among the candidates"):
+        retrieval_loss(np.zeros((1, 400)), candidates, np.array(["nobody"]), scale=32.0)
+
+
+def test_loss_is_averaged_overall_and_by_query_size():
+    candidates = np.array(["a", "b"])
+    result = top_k_accuracy(
+        np.zeros((3, 2)),
+        candidates,
+        np.array(["a", "a", "b"]),
+        query_sizes=np.array([5, 5, 20]),
+        loss=np.array([1.0, 3.0, 5.0]),
+    )
+    assert result.loss == pytest.approx(3.0)
+    assert result.by_query_size[5]["loss"] == pytest.approx(2.0)
+    assert result.by_query_size[20]["loss"] == pytest.approx(5.0)
+    assert "Loss 3.0000" in str(result)
+
+    assert top_k_accuracy(np.zeros((1, 2)), candidates, np.array(["a"])).loss is None
+    with pytest.raises(ValueError, match="loss has shape"):
+        top_k_accuracy(np.zeros((1, 2)), candidates, np.array(["a"]), loss=np.zeros(2))
 
 
 def test_perfect_and_hopeless_scores():
