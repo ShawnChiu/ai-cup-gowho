@@ -1,0 +1,20 @@
+inherits: handicap.yaml
+
+# Fine-tune of handicap_ep20's ep18 checkpoint with each player's share of the
+# epoch growing as sqrt(games) instead of linearly. The mock eval sets hold
+# only heavy players (125+ games each) while the official v2 set needs just 10
+# gallery games per player, so this tests whether plain per-game sampling had
+# tuned the encoder to separating prolific players. Run with
+#   --set train.resume=runs/handicap_ep20/checkpoints/step_00482000.pt
+train:
+  sampling: sqrt
+  epochs: 3
+  # A fresh warmup + cosine from a lower peak: continuing ep18's own curve
+  # would leave the whole fine-tune at ~2e-5, too little to shift anything.
+  schedule_restart: true
+  learning_rate: 0.0001
+  warmup_steps: 500
+  num_workers: 3
+
+run:
+  name: handicap_sqrt

@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import torch
 from torch import nn
-from torch.utils.data import DataLoader
+from torch.utils.data import DataLoader, WeightedRandomSampler
 
 from ..data import GameStore
 from ..features import num_channels, played_channel
@@ -211,6 +211,32 @@ def split_holdout(rows: np.ndarray, n_val: int, seed: int) -> tuple[np.ndarray, 
 LR_SCHEDULES = ("cosine", "none")
 
 
+TRAIN_SAMPLINGS = ("game", "sqrt", "player")
+
+
+def sampling_weights(players: np.ndarray, mode: str) -> np.ndarray | None:
+    """Per-game draw weights for ``train.sampling``; None means plain shuffling.
+
+    ``game``
+        Every game once per epoch, so a player counts in proportion to how many
+        games they have -- the top tenth of the training players then supply
+        over 40% of the gradient.
+    ``sqrt``
+        A player's share grows with the square root of their game count: light
+        players count for more, without each of their few games being drawn so
+        often that the head simply memorises them.
+    ``player``
+        Every player counts the same.
+    """
+    if mode not in TRAIN_SAMPLINGS:
+        raise ValueError(f"train.sampling must be one of {TRAIN_SAMPLINGS}, got {mode!r}")
+    if mode == "game":
+        return None
+    _, inverse, counts = np.unique(players, return_inverse=True, return_counts=True)
+    games_of_player = counts[inverse].astype(np.float64)
+    return games_of_player**-0.5 if mode == "sqrt" else 1.0 / games_of_player
+
+
 def lr_factor(
     step: int, *, warmup: int, total: int, schedule: str = "cosine", min_factor: float = 0.05
 ) -> float:
@@ -328,11 +354,24 @@ def train_model(cfg) -> Path:
     # with train.resume would replay the first run's game order exactly, while
     # set_epoch quietly varied only the ply sampling.
     shuffle_generator = torch.Generator()
+    sampling = cfg.dotted("train.sampling", "game")
+    weights = sampling_weights(store.meta["player_idx"].to_numpy()[rows], sampling)
+    sampler = None
+    if weights is not None:
+        # As many draws per epoch as there are games, so steps per epoch -- and
+        # with them the LR schedule and checkpoint cadence -- stay unchanged.
+        sampler = WeightedRandomSampler(
+            torch.as_tensor(weights, dtype=torch.double),
+            num_samples=len(rows),
+            replacement=True,
+            generator=shuffle_generator,
+        )
     loader = DataLoader(
         dataset,
         batch_size=batch_size,
-        shuffle=True,
-        generator=shuffle_generator,
+        shuffle=sampler is None,
+        sampler=sampler,
+        generator=shuffle_generator if sampler is None else None,
         num_workers=cfg.dotted("train.num_workers", 0),
         pin_memory=device.type == "cuda",
         drop_last=False,
@@ -382,20 +421,31 @@ def train_model(cfg) -> Path:
     # measured from the resumed step: schedule_steps=total_steps alone would
     # put a resumed run past the end of its own curve on its first step and
     # train the whole thing at min_lr_factor.
+    #
+    # schedule_restart opts out of all that for a fine-tune: the curve starts
+    # over at this run's first step, warmup included, as if the resumed weights
+    # were a fresh initialisation. Continuing ep18's curve would leave a
+    # fine-tune at a few percent of the base rate, too little to move anything.
+    schedule_offset = 0 if cfg.dotted("train.schedule_restart", False) else start_step
     schedule_epochs = cfg.dotted("train.schedule_epochs", None)
-    schedule_steps = len(loader) * schedule_epochs if schedule_epochs else start_step + total_steps
+    schedule_steps = (
+        len(loader) * schedule_epochs if schedule_epochs else schedule_offset + total_steps
+    )
     log.info(
-        "training started device=%s games=%d colors=%s holdout=%d players=%d batch_size=%d"
-        " epochs=%d start_step=%d steps=%d schedule_steps=%d warmup=%d",
+        "training started device=%s games=%d colors=%s sampling=%s holdout=%d players=%d"
+        " batch_size=%d epochs=%d start_step=%d steps=%d schedule_offset=%d schedule_steps=%d"
+        " warmup=%d",
         device,
         len(dataset),
         colors,
+        sampling,
         len(val_rows),
         len(train_player_indices),
         batch_size,
         epochs,
         start_step,
         total_steps,
+        schedule_offset,
         schedule_steps,
         warmup_steps,
     )
@@ -417,7 +467,7 @@ def train_model(cfg) -> Path:
     scheduler = torch.optim.lr_scheduler.LambdaLR(
         optimizer,
         lambda completed: lr_factor(
-            start_step + completed,
+            schedule_offset + completed,
             warmup=warmup_steps,
             total=schedule_steps,
             schedule=cfg.dotted("train.lr_schedule", "cosine"),
