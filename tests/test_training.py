@@ -2,6 +2,7 @@
 
 import logging
 import pickle
+from pathlib import Path
 from unittest.mock import patch
 
 import numpy as np
@@ -19,7 +20,9 @@ from gowho.models.inference import encode_sgfs, load_checkpoint  # noqa: E402
 from gowho.models.spec import FeatureSpec, game_frames  # noqa: E402
 from gowho.models.training import (  # noqa: E402
     LR_SCHEDULES,
+    TRAIN_SAMPLINGS,
     lr_factor,
+    sampling_weights,
     split_holdout,
     train_model,
 )
@@ -420,6 +423,28 @@ def test_resumed_run_without_schedule_epochs_keeps_decaying(cfg):
     # decays across its own two steps instead of sitting at 0.05 x 4e-4 = 2e-05.
     assert "step=3 " in logged[0] and "lr=3.05e-04" in logged[0]
     assert "step=4 " in logged[1] and "lr=1.15e-04" in logged[1]
+
+
+def test_sampling_weights_share_out_players():
+    players = np.array([7, 7, 7, 7, 3])
+    assert sampling_weights(players, "game") is None
+    sqrt = sampling_weights(players, "sqrt")
+    # Per player: 4 x 1/2 = 2 against 1 x 1 = 1, i.e. sqrt(4) : sqrt(1).
+    assert sqrt[players == 7].sum() / sqrt[players == 3].sum() == pytest.approx(2.0)
+    flat = sampling_weights(players, "player")
+    assert flat[players == 7].sum() == pytest.approx(flat[players == 3].sum())
+    with pytest.raises(ValueError, match="train.sampling"):
+        sampling_weights(players, "uniform")
+    assert set(TRAIN_SAMPLINGS) == {"game", "sqrt", "player"}
+
+
+@pytest.mark.parametrize("sampling", ["sqrt", "player"])
+def test_weighted_sampling_keeps_the_epoch_length(cfg, sampling):
+    plain = torch.load(train_model(cfg), map_location="cpu", weights_only=True)
+    cfg["train"]["sampling"] = sampling
+    cfg["train"]["checkpoint"] = str(Path(cfg["train"]["checkpoint"]).parent / "weighted.pt")
+    weighted = torch.load(train_model(cfg), map_location="cpu", weights_only=True)
+    assert weighted["step"] == plain["step"] and weighted["epoch"] == plain["epoch"]
 
 
 def test_resume_reapplies_the_configured_weight_decay(cfg):
