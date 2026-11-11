@@ -143,6 +143,7 @@ python -m gowho.cli train --config configs/color_v2.yaml --set run.name=color2_b
 |---|---|---|
 | `train.colors` | `both` | `black`：只用黑棋，約 31 萬盤，每個 epoch 步數只有一半（給 2 倍 epoch 步數才相近） |
 | `train.sampling` | `game` | 每位玩家在一個 epoch 占的份量：`game` 正比盤數、`sqrt` 正比 √盤數、`player` 每人相同；每個 epoch 步數不變 |
+| `train.schedule_restart` | `false` | `true`：resume 後學習率重新 warmup 再 cosine（微調用），不接原本的曲線 |
 | `features.white_opening_fraction` | `null` | 白棋的開局取樣比例；`null` 跟黑棋相同，`0` 完全不抽開局 |
 | `features.white_opening_moves` | `null` | 白棋開局到第幾手（棋盤手數）；`null` 跟 `opening_moves`（60）相同 |
 

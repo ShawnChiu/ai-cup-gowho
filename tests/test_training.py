@@ -425,6 +425,23 @@ def test_resumed_run_without_schedule_epochs_keeps_decaying(cfg):
     assert "step=4 " in logged[1] and "lr=1.15e-04" in logged[1]
 
 
+def test_schedule_restart_warms_up_again_after_a_resume(cfg):
+    """A fine-tune from a late checkpoint gets its own warmup and decay."""
+    cfg["train"]["warmup_steps"] = 2
+    cfg["train"]["learning_rate"] = 4e-4
+
+    first = train_model(cfg)
+    cfg["train"]["resume"] = str(first)
+    cfg["train"]["checkpoint"] = str(first.parent / "resumed.pt")
+    cfg["train"]["schedule_restart"] = True
+    logged = [m for m in _train_and_collect_logs(cfg) if m.startswith("epoch=")]
+
+    # The step counter carries on from the checkpoint, but the LR is back at
+    # the first warmup step rather than past the end of the old curve.
+    assert "step=3 " in logged[0] and "lr=2.00e-04" in logged[0]
+    assert "step=4 " in logged[1] and "lr=4.00e-04" in logged[1]
+
+
 def test_sampling_weights_share_out_players():
     players = np.array([7, 7, 7, 7, 3])
     assert sampling_weights(players, "game") is None

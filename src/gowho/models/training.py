@@ -421,11 +421,20 @@ def train_model(cfg) -> Path:
     # measured from the resumed step: schedule_steps=total_steps alone would
     # put a resumed run past the end of its own curve on its first step and
     # train the whole thing at min_lr_factor.
+    #
+    # schedule_restart opts out of all that for a fine-tune: the curve starts
+    # over at this run's first step, warmup included, as if the resumed weights
+    # were a fresh initialisation. Continuing ep18's curve would leave a
+    # fine-tune at a few percent of the base rate, too little to move anything.
+    schedule_offset = 0 if cfg.dotted("train.schedule_restart", False) else start_step
     schedule_epochs = cfg.dotted("train.schedule_epochs", None)
-    schedule_steps = len(loader) * schedule_epochs if schedule_epochs else start_step + total_steps
+    schedule_steps = (
+        len(loader) * schedule_epochs if schedule_epochs else schedule_offset + total_steps
+    )
     log.info(
         "training started device=%s games=%d colors=%s sampling=%s holdout=%d players=%d"
-        " batch_size=%d epochs=%d start_step=%d steps=%d schedule_steps=%d warmup=%d",
+        " batch_size=%d epochs=%d start_step=%d steps=%d schedule_offset=%d schedule_steps=%d"
+        " warmup=%d",
         device,
         len(dataset),
         colors,
@@ -436,6 +445,7 @@ def train_model(cfg) -> Path:
         epochs,
         start_step,
         total_steps,
+        schedule_offset,
         schedule_steps,
         warmup_steps,
     )
@@ -457,7 +467,7 @@ def train_model(cfg) -> Path:
     scheduler = torch.optim.lr_scheduler.LambdaLR(
         optimizer,
         lambda completed: lr_factor(
-            start_step + completed,
+            schedule_offset + completed,
             warmup=warmup_steps,
             total=schedule_steps,
             schedule=cfg.dotted("train.lr_schedule", "cosine"),
