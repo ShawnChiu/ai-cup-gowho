@@ -164,3 +164,71 @@ def test_handicap_rates_of_zero_or_one_stay_finite():
     assert np.argmax(loglik[1]) == 0
     # no candidate ever took a handicap: the clip, not the smoothing, keeps it finite
     assert np.isfinite(M.handicap_log_likelihood([[1]], [[0], [0, 0]])).all()
+
+
+def test_ngram_own_moves_matches_colour_and_ignores_the_opponent():
+    matcher = OpeningNgramMatcher(min_df=1, own_moves=True).fit(
+        {
+            # "a" plays aa/cc as black; "b" plays the same points as white
+            "a": ["(;SZ[19];B[aa];W[pp];B[cc];W[qq])"],
+            "b": ["(;SZ[19];B[pp];W[aa];B[qq];W[cc])"],
+        },
+        {"a": ["B"], "b": ["W"]},
+    )
+    # same own moves as "a", different opponent moves
+    black = matcher.score([["(;SZ[19];B[aa];W[dd];B[cc];W[ee])"]], question_colors=[["B"]])
+    white = matcher.score([["(;SZ[19];B[dd];W[aa];B[ee];W[cc])"]], question_colors=[["W"]])
+    assert np.argmax(black) == 0
+    assert np.argmax(white) == 1
+    assert black[0, 1] == 0.0
+
+
+def test_ngram_own_moves_needs_colours():
+    matcher = OpeningNgramMatcher(min_df=1, own_moves=True)
+    with pytest.raises(ValueError, match="colour"):
+        matcher.fit({"a": ["(;SZ[19];B[aa])"]})
+
+
+def test_colour_prototypes_shrink_towards_the_all_game_mean():
+    emb = M.l2_normalize(np.array([[1.0, 0.0], [1.0, 0.0], [0.0, 1.0]]))
+    owner = np.array([0, 0, 0])
+    black = np.array([True, True, False])
+    raw = M.colour_prototypes(emb, owner, black, 1, shrinkage=0.0)
+    np.testing.assert_allclose(raw[0, 0], [1.0, 0.0], atol=1e-6)
+    np.testing.assert_allclose(raw[1, 0], [0.0, 1.0], atol=1e-6)
+    shrunk = M.colour_prototypes(emb, owner, black, 1, shrinkage=1.0)
+    # white side: (1 white game + 3 x the mean) leans towards black's direction
+    assert 0 < shrunk[1, 0, 0] < shrunk[1, 0, 1]
+
+
+def test_colour_prototypes_need_shrinkage_for_a_missing_colour():
+    emb = np.eye(2)
+    with pytest.raises(ValueError, match="one colour"):
+        M.colour_prototypes(emb, np.array([0, 1]), np.array([True, True]), 2, shrinkage=0.0)
+    assert M.colour_prototypes(emb, np.array([0, 1]), np.array([True, True]), 2).shape == (2, 2, 2)
+
+
+def test_colour_scoring_matches_the_query_colour():
+    # candidate 0 plays "x" as black and "y" as white; candidate 1 the reverse
+    x, y = [1.0, 0.0], [0.0, 1.0]
+    emb = np.array([x, y, y, x])
+    protos = M.colour_prototypes(
+        emb, np.array([0, 0, 1, 1]), np.array([True, False, True, False]), 2, shrinkage=0.0
+    )
+    scores = M.score_colour_prototypes(
+        np.array([y, y]), np.array([False, True]), protos, np.array([0, 1])
+    )
+    assert scores[0].argmax() == 0  # "y" as white -> candidate 0
+    assert scores[1].argmax() == 1  # "y" as black -> candidate 1
+
+
+def test_gallery_hubness_flags_the_candidate_near_everyone():
+    rng = np.random.default_rng(0)
+    centres = M.l2_normalize(rng.normal(size=(4, 16)))
+    hub = M.l2_normalize(centres.mean(axis=0, keepdims=True))
+    emb = M.l2_normalize(np.vstack([np.repeat(centres, 3, axis=0), np.repeat(hub, 3, axis=0)]))
+    owner = np.repeat(np.arange(5), 3)
+    black = np.ones(len(emb), dtype=bool)
+    protos = M.colour_prototypes(emb, owner, black, 5)
+    penalty = M.gallery_hubness(emb, owner, black, protos, k=6)
+    assert penalty.argmax() == 4

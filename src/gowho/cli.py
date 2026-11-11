@@ -106,10 +106,9 @@ def _run_ngram(cfg, log) -> tuple[object, np.ndarray, np.ndarray, np.ndarray, st
         raise SystemExit(f"{paths.candidates_csv} missing; run `make eval-split` first")
 
     candidates = pd.read_csv(paths.candidates_csv)
-    by_player = {
-        pid: group["sgf_content"].tolist()
-        for pid, group in candidates.groupby("player_id", sort=True)
-    }
+    groups = list(candidates.groupby("player_id", sort=True))
+    by_player = {pid: group["sgf_content"].tolist() for pid, group in groups}
+    colors_by_player = {pid: group["color"].tolist() for pid, group in groups}
     log.info("fitting on %d candidates", len(by_player))
 
     matcher = OpeningNgramMatcher(
@@ -117,12 +116,14 @@ def _run_ngram(cfg, log) -> tuple[object, np.ndarray, np.ndarray, np.ndarray, st
         orders=tuple(cfg.dotted("ngram.orders", [1, 2, 3])),
         min_df=cfg.dotted("ngram.min_df", 2),
         sublinear_tf=cfg.dotted("ngram.sublinear_tf", True),
-    ).fit(by_player)
+        own_moves=cfg.dotted("ngram.own_moves", False),
+    ).fit(by_player, colors_by_player)
 
-    meta, question_sgfs, _ = load_questions(paths.questions_csv)
+    meta, question_sgfs, question_colors = load_questions(paths.questions_csv)
     scores = matcher.score(
         question_sgfs,
         query_aggregation=cfg.dotted("ngram.query_aggregation", "mean"),
+        question_colors=question_colors,
     )
     if cfg.dotted("ngram.csls", False):
         scores = csls(scores, k=cfg.dotted("ngram.csls_k", 10))
