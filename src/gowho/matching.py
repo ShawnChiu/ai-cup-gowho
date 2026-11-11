@@ -96,6 +96,101 @@ def csls(scores: np.ndarray, k: int = 10) -> np.ndarray:
     return 2 * scores - r_query - r_cand
 
 
+def colour_prototypes(
+    embeddings: np.ndarray,
+    owner: np.ndarray,
+    is_black: np.ndarray,
+    n_candidates: int,
+    shrinkage: float = 10.0,
+) -> np.ndarray:
+    """One prototype per candidate *and colour*, shrunk towards their all-game mean.
+
+    A player's black and white games embed differently, so a white query game is
+    better compared with the player's white games. With ten mixed-colour games a
+    side can hold zero to ten of them, so each colour's mean is pulled towards
+    the all-game mean with ``shrinkage`` pseudo-games:
+    ``(sum_c + s * mean_all) / (n_c + s)``.
+
+    Args:
+        embeddings: ``(n_gallery, d)``, already L2-normalised.
+        owner: ``(n_gallery,)`` candidate index per gallery game.
+        is_black: ``(n_gallery,)`` whether the player held black in that game.
+        n_candidates: number of candidates.
+        shrinkage: ``s``; 0 uses the raw per-colour mean (and fails for a
+            candidate with no games of one colour).
+
+    Returns:
+        ``(2, n_candidates, d)``: black prototypes, then white, L2-normalised.
+    """
+    if shrinkage < 0:
+        raise ValueError(f"shrinkage must be non-negative, got {shrinkage}")
+    is_black = np.asarray(is_black, dtype=bool)
+    dim = embeddings.shape[1]
+    counts = np.bincount(owner, minlength=n_candidates).astype(np.float64)
+    if np.any(counts == 0):
+        raise ValueError("a candidate has no gallery games")
+    total = np.zeros((n_candidates, dim), dtype=np.float64)
+    np.add.at(total, owner, embeddings)
+    mean_all = total / counts[:, None]
+    out = np.empty((2, n_candidates, dim), dtype=np.float32)
+    for side, mask in enumerate((is_black, ~is_black)):
+        sums = np.zeros((n_candidates, dim), dtype=np.float64)
+        np.add.at(sums, owner[mask], embeddings[mask])
+        n = np.bincount(owner[mask], minlength=n_candidates).astype(np.float64)
+        denom = n + shrinkage
+        if np.any(denom == 0):
+            raise ValueError("a candidate has no games of one colour; use shrinkage > 0")
+        out[side] = l2_normalize((sums + shrinkage * mean_all) / denom[:, None])
+    return out
+
+
+def score_colour_prototypes(
+    queries: np.ndarray, is_black: np.ndarray, protos: np.ndarray, question: np.ndarray
+) -> np.ndarray:
+    """Each query game against the same-colour prototypes, averaged per question.
+
+    Args:
+        queries: ``(n_games, d)`` query game embeddings, L2-normalised.
+        is_black: ``(n_games,)`` the player's colour in each query game.
+        protos: :func:`colour_prototypes` output.
+        question: ``(n_games,)`` question index per game, covering ``0..n-1``.
+    """
+    is_black = np.asarray(is_black, dtype=bool)
+    per_game = np.where(is_black[:, None], queries @ protos[0].T, queries @ protos[1].T)
+    n_questions = int(question.max()) + 1
+    sums = np.zeros((n_questions, protos.shape[1]), dtype=np.float64)
+    np.add.at(sums, question, per_game)
+    counts = np.bincount(question, minlength=n_questions)
+    if np.any(counts == 0):
+        raise ValueError("a question has no games")
+    return (sums / counts[:, None]).astype(np.float32)
+
+
+def gallery_hubness(
+    embeddings: np.ndarray,
+    owner: np.ndarray,
+    is_black: np.ndarray,
+    protos: np.ndarray,
+    k: int = 30,
+) -> np.ndarray:
+    """How close each candidate sits to *other* players' games: a hub penalty.
+
+    CSLS takes a candidate's neighbourhood from the questions, so its strength
+    depends on how many questions there are. This uses the gallery instead:
+    every gallery game is scored against the same-colour prototypes, its own
+    player masked out, and each candidate's penalty is the mean of its ``k``
+    highest scores. Subtract ``weight * penalty`` from the score matrix.
+
+    Returns:
+        ``(n_candidates,)``.
+    """
+    is_black = np.asarray(is_black, dtype=bool)
+    scores = np.where(is_black[:, None], embeddings @ protos[0].T, embeddings @ protos[1].T)
+    scores[np.arange(len(scores)), owner] = -np.inf
+    k = min(k, len(scores) - 1)
+    return np.partition(scores, -k, axis=0)[-k:].mean(axis=0).astype(np.float32)
+
+
 def apply_rank_prior(
     scores: np.ndarray,
     query_rank_logprob: np.ndarray,
