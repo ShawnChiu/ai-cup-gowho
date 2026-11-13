@@ -14,35 +14,34 @@ python -m gowho.cli <指令> --config <yaml> [--set key=value ...]
 ```bash
 tar -xf <archive>.tar.xz -C data/raw --exclude "._*"                     # 解壓
 python -m gowho.cli build-dataset --config configs/data.yaml             # 打包 → data/processed/train/
-python -m gowho.cli make-splits   --config configs/local_eval.yaml       # 切分 → data/interim/splits_full.csv
-python -m gowho.cli make-eval     --config configs/local_eval.yaml       # 評分集 → data/interim/local_eval/
+python -m gowho.cli make-splits   --config configs/local_eval.yaml       # 切分 → data/interim/splits_v2.csv
+python -m gowho.cli make-eval     --config configs/local_eval.yaml       # 評分集 → data/interim/v2/eval_v2/
 ```
 
-切分預設是 val、test 各只留 400 位候選人（7,207／400／400），應看到：
+val、test 各 600 位候選人（50 位重度 + 550 位一般玩家，見 [data.md](data.md#切分)），應看到：
 
 ```
-train  7207 players (90.0%),  643509 games (64.4%),   0 candidates
-val     400 players ( 5.0%),  177300 games (17.7%), 400 candidates
-test    400 players ( 5.0%),  179191 games (17.9%), 400 candidates
+train  6807 players (85.0%),  869851 games (87.0%),   0 candidates (0 heavy)
+val     600 players ( 7.5%),   62758 games ( 6.3%), 600 candidates (50 heavy)
+test    600 players ( 7.5%),   67391 games ( 6.7%), 600 candidates (50 heavy)
 ```
 
 - 數字對不上代表兩台機器的切分不一致，先不要訓練
-- 候選人和舊 8:1:1 切分相同，**評分集不用重建**
-- 新切分的訓練要從頭開始，不能 `train.resume` 舊 checkpoint（類別數不同）
-- 要重現舊切分的 run（例如 `cnn_10ep`），加上
-  `--set split.path=data/interim/splits.csv --set split.return_fill_to_train=false`
+- 新切分的訓練要從頭開始，不能 `train.resume` 舊切分的 checkpoint（類別數不同）
+- **舊切分訓練的 run（`cnn_10ep`～`handicap_ep20`）不能用新評分集評估**：新候選人大多在它們的 train 裡。
+  評估它們要用舊評分集（`data/interim/local_eval*`）；重建舊切分用 `--config configs/local_eval_v1.yaml`
 
 ## 評分集
 
-| 評分集 | 指令 |
-|---|---|
-| g100（預設） | `make-eval --config configs/local_eval.yaml` |
-| g10、g7、g5、g1 | `make-eval --config configs/local_eval_g10.yaml`（g7、g5、g1 同理） |
-| g30 | `make-eval --config configs/local_eval.yaml --set eval.gallery_size=30 --set eval.out_dir=data/interim/local_eval_g30` |
-| g100 big | `make-eval --config configs/local_eval.yaml --set "eval.query_sizes=[5]" --set eval.questions_per_size=2000 --set eval.out_dir=data/interim/local_eval_g100_big` |
-| g30、g10、g5 big | 同上，再加 `--set eval.gallery_size=30`（10、5），輸出到 `local_eval_g30_big`（`g10_big`、`g5_big`） |
+| 評分集 | 模擬 | 指令 |
+|---|---|---|
+| **v2 big** | 新增測試集，2,000 題 | `make-eval --config configs/local_eval.yaml --set eval.questions_per_size=500 --set eval.out_dir=data/interim/v2/eval_v2_big` |
+| v2（預設） | 新增測試集，400 題 | `make-eval --config configs/local_eval.yaml` |
+| old | 原測試集，50 選 1 | `make-eval --config configs/eval_old.yaml` |
 
 指令前面都要加 `python -m gowho.cli`。評估時用 `--set eval.out_dir=<目錄>` 指定評分集。
+
+舊切分的評分集（g100、g30、g10…big）用 `configs/local_eval_v1.yaml` 與 `local_eval_g*.yaml` 產生，指令見 git 歷史（`git show 53f3714:docs/commands.md`）。
 
 ## n-gram（純 CPU，約 7 秒）
 
@@ -114,8 +113,8 @@ python -m gowho.cli cnn-eval --config configs/baseline_cnn.yaml --set run.name=<
 ## 掃描腳本
 
 ```bash
-# 每個 epoch × 評分集 × 查詢盤數的 loss 與準確率 → CSV（多個評分集時，其餘必須是最大 gallery 的前綴）
-python scripts/epoch_sweep.py --run runs/<名稱> --eval-dirs data/interim/local_eval_g30_big data/interim/local_eval_g10_big data/interim/local_eval_g5_big
+# 每個 epoch × 評分集 × 查詢盤數的 loss 與準確率 → CSV（預設 v2 big；多個評分集時，其餘必須是最大 gallery 的前綴）
+python scripts/epoch_sweep.py --run runs/<名稱>
 
 # 把 sweep CSV 畫成 loss／Top-1 曲線，可放多個 run 比較（怎麼看見 results.md）
 python scripts/plot_sweep.py runs/<名稱>/epoch_sweep_val.csv --out runs/<名稱>/sweep.png

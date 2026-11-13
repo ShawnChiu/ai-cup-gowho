@@ -13,7 +13,7 @@
 | CNN + Transformer | 94.20% | `runs/cnn_10ep` epoch 7 |
 | **融合** | **96.40%** | n-gram 權重 0.10 |
 
-切分已改為 val、test 只留候選人（7,207／400／400），新切分還沒重訓。下一步見 [roadmap](docs/roadmap.md)。
+切分已改為配合新增測試集：val、test 各 600 位候選人（50 位重度 + 550 位一般玩家），train 佔 87% 的棋譜；新切分還沒重訓。下一步見 [roadmap](docs/roadmap.md)。
 
 ## 文件
 

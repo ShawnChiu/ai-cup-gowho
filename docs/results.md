@@ -7,11 +7,11 @@
 | 用途 | 看什麼 |
 |---|---|
 | 訓練中監控（有沒有發散） | 訓練 loss、holdout loss（`train.log`） |
-| **挑 checkpoint、比較模型** | **評分集 loss**，g30 big、g10 big、g5 big，畫成曲線 |
+| **挑 checkpoint、比較模型** | **評分集 loss**，v2 big（新切分）；舊切分的 run 看 g30／g10／g5 big |
 | 最後確認、報告成績 | Top-1 與官方分數 |
 
-**評分集 loss**：每道題對 400 位候選人的相似度做 softmax（乘上 ArcFace 的 scale 32），算正解的 cross-entropy，
-再對所有題目平均。越低越好；完全亂猜是 ln(400) ≈ 5.99。
+**評分集 loss**：每道題對所有候選人的相似度做 softmax（乘上 ArcFace 的 scale 32），算正解的 cross-entropy，
+再對所有題目平均。越低越好；完全亂猜是 ln(候選人數)，600 人時 ≈ 6.40、400 人時 ≈ 5.99。
 
 - **為什麼不看準確率**：g100 的 Top-1 已經 99%，分不出好壞；loss 是連續值，兩個模型答對同樣的題目時，還看得出哪個比較有把握。
 - **為什麼不看訓練 loss 或 holdout**：它們量的是看過的玩家。`cnn_10ep` 的 holdout 一路升到 epoch 9，沒看過的候選人卻在 epoch 7 之後下滑，看它們會挑到過擬合的模型。
@@ -27,6 +27,9 @@
 
 ```bash
 # 1. 每個 epoch × 評分集算 loss 與準確率（3070 Ti 約 75 分鐘）
+python scripts/epoch_sweep.py --run runs/<名稱> --out runs/<名稱>/sweep.csv   # 預設 v2 big
+
+# 舊切分的 run 要指定舊評分集
 python scripts/epoch_sweep.py --run runs/<名稱> \
     --eval-dirs data/interim/local_eval_g30_big data/interim/local_eval_g10_big data/interim/local_eval_g5_big \
     --out runs/<名稱>/sweep.csv
@@ -55,7 +58,19 @@ python scripts/plot_sweep.py runs/a/sweep.csv runs/b/sweep.csv --labels baseline
 
 ## 評分集
 
-候選人固定 400 位、全部執黑、不在訓練集。所有評分集共用同一份 gallery，小 gallery 取 g100 每人的前 N 盤。
+### 新切分（`splits_v2.csv`）
+
+候選人 600 位（50 位重度 + 550 位一般玩家），都不在訓練集。
+
+| 評分集 | 候選人 | gallery | 題數 | 用途 |
+|---|---:|---|---|---|
+| **v2 big** | 600 | 10 盤，黑白混合 | 2,000，1／2／3／5 盤各 500 | **主要比較** |
+| v2 | 600 | 同上（同一份 gallery） | 400，各 100 | 對照真實題數 |
+| old | 50 位重度 | 100 盤，只有黑 | 400，5／10／15／20 盤各 100 | 原測試集的退步警報；50 選 1，比真實簡單 |
+
+### 舊切分（`splits_full.csv`）
+
+`cnn_10ep`～`handicap_ep20` 用這組。候選人固定 400 位、全部執黑、不在該切分的訓練集。所有評分集共用同一份 gallery，小 gallery 取 g100 每人的前 N 盤。
 
 | 評分集 | gallery | 題數 | 用途 |
 |---|---:|---:|---|

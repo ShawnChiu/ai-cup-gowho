@@ -3,8 +3,8 @@
 ```text
 train_*.csv（1.3 GB）
   └─ build-dataset ─> memmap store（440 MB，只存著手）
-       └─ make-splits ─> splits_full.csv（依玩家切分）
-            ├─ make-eval ─> local_eval/{val,test}/（官方格式的候選庫與題目）
+       └─ make-splits ─> splits_v2.csv（依玩家切分）
+            ├─ make-eval ─> v2/eval_v2/{val,test}/（官方格式的候選庫與題目）
             └─ train ────> 每盤抽 32 手 → 19 channel 盤面 → CNN + Transformer
 ```
 
@@ -59,9 +59,16 @@ train_*.csv（1.3 GB）
 
 ![資料概況](figures/splits.png)
 
-- 候選人要執黑 ≥ 120 盤（gallery 100 + 題目 20），只有 1,281 人合格，val、test 各抽 400 位。
-- 候選人都是高產玩家，所以 10% 的人佔了 36% 棋譜；官方候選人也一樣，躲不掉。
-- 評分集：每位候選人的執黑棋譜前 100 盤當 gallery，其餘出題；同一人可以是多題的答案。
+目前的切分（`splits_v2.csv`，[local_eval.yaml](../configs/local_eval.yaml)）配合新增測試集設計：
+
+- val、test 各 600 位候選人 = **50 位重度玩家**（執黑 ≥ 120 盤）+ **550 位一般玩家**（≥ 15 盤、黑白都有），其餘全部進 train
+- 結果是 6,807／600／600 人，train 佔 **87.0%** 的棋譜
+- 新增測試集的 gallery 只要 10 盤、題目最多 5 盤，所以一般玩家就夠格；重度玩家只用來模擬原測試集（gallery 100），檢查有沒有退步
+- 評分集：每位候選人的棋譜洗牌後，前 N 盤當 gallery，其餘出題；同一人可以是多題的答案
+
+舊切分（`splits_full.csv`，[local_eval_v1.yaml](../configs/local_eval_v1.yaml)）只為原測試集設計：
+候選人要執黑 ≥ 120 盤，val、test 各 400 位，這 800 人佔了 35.5% 的棋譜。上圖是舊切分。
+`cnn_10ep` 到 `handicap_ep20` 都是用舊切分訓練的，只能用舊評分集（`data/interim/local_eval*`）評估。
 
 ## 未驗證的假設
 
