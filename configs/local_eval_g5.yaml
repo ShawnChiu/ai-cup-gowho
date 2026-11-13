@@ -1,4 +1,4 @@
-inherits: local_eval.yaml
+inherits: local_eval_v1.yaml
 
 eval:
   out_dir: data/interim/local_eval_g5

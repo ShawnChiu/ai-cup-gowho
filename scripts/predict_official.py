@@ -17,7 +17,7 @@ moves (see ``gowho.baselines.ngram``), since half its games are white.
 ``--colour-shrinkage2`` / ``--hub-weight2`` / ``--ply-samples2`` switch the
 added set's CNN scoring to same-colour prototypes with a gallery hubness
 penalty (``gowho.matching``) and more ply draws per game; on the
-600-candidate mock (``scripts/make_eval_v2.py``) those took the score from
+600-candidate mock (since replaced by ``configs/local_eval.yaml``) those took the score from
 0.655 to 0.704, while the n-gram stopped helping on top of them. A
 tests directory without the ``*2_*`` files (the 20261030 package) predicts the
 original set alone against ``sample_submission_player.csv``.
