@@ -373,6 +373,32 @@ def test_training_needs_no_checkpoint_dir_without_periodic_checkpoints(cfg):
     assert train_model(cfg).exists()
 
 
+def test_epoch_checkpoints_land_on_the_epoch_boundaries(cfg):
+    cfg["train"].update({"epochs": 2, "max_steps": None, "checkpoint_every_epochs": 1})
+    final = torch.load(train_model(cfg), map_location="cpu", weights_only=True)
+
+    saved = sorted(Path(cfg["train"]["checkpoint_dir"]).glob("step_*.pt"))
+    states = [torch.load(path, map_location="cpu", weights_only=True) for path in saved]
+    assert [state["epoch"] for state in states] == [1, 2]
+    per_epoch = states[0]["step"]
+    assert states[1]["step"] == 2 * per_epoch == final["step"]
+
+
+def test_epoch_and_step_checkpoints_do_not_duplicate_a_step(cfg, caplog):
+    cfg["train"].update({"epochs": 1, "max_steps": None, "checkpoint_every_epochs": 1})
+    per_epoch = torch.load(train_model(cfg), map_location="cpu", weights_only=True)["step"]
+    for path in Path(cfg["train"]["checkpoint_dir"]).glob("step_*.pt"):
+        path.unlink()
+
+    cfg["train"]["checkpoint_every_steps"] = per_epoch
+    caplog.clear()  # only the second run's records count
+    with caplog.at_level("INFO", logger="gowho"):
+        train_model(cfg)
+    messages = [record.getMessage() for record in caplog.records]
+    assert any(message.startswith("periodic checkpoint written") for message in messages)
+    assert not any(message.startswith("epoch 1 checkpoint written") for message in messages)
+
+
 def test_encoding_a_model_left_in_train_mode(cfg):
     """train_model hands back a model in train mode; BatchNorm would then batch-couple."""
     model, spec = load_checkpoint(train_model(cfg), torch.device("cpu"))

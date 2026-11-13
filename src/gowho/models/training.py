@@ -479,8 +479,29 @@ def train_model(cfg) -> Path:
     rank_weight = cfg.dotted("train.rank_loss_weight", 0.1)
     grad_clip = cfg.dotted("train.grad_clip", 0.0)
     log_every = cfg.dotted("train.log_every", 20)
-    checkpoint_every = cfg.dotted("train.checkpoint_every_steps", 0)
-    checkpoint_dir = cfg.get_path("train.checkpoint_dir") if checkpoint_every else None
+    checkpoint_every = cfg.dotted("train.checkpoint_every_steps", 0) or 0
+    checkpoint_every_epochs = cfg.dotted("train.checkpoint_every_epochs", 0) or 0
+    checkpoint_dir = (
+        cfg.get_path("train.checkpoint_dir")
+        if checkpoint_every or checkpoint_every_epochs
+        else None
+    )
+
+    def save_periodic(kind: str) -> None:
+        path = checkpoint_dir / f"step_{step:08d}.pt"
+        if path.exists():  # both schedules can land on the same step
+            return
+        _save_checkpoint(
+            model=model,
+            cfg=cfg,
+            train_player_indices=train_player_indices,
+            step=step,
+            epoch=next_epoch,
+            optimizer=optimizer,
+            output=path,
+        )
+        log.info("%s checkpoint written to %s", kind, path)
+
     # bf16 has fp32's exponent range, so gradients do not underflow and a
     # GradScaler has nothing to do: its scale would only climb until it
     # overflowed and cost an unscale_ sync every step on the way there.
@@ -536,23 +557,17 @@ def train_model(cfg) -> Path:
                 log.info("validation step=%d loss=%.5f top1=%.4f", step, val_loss, val_top1)
                 validated_at = step
             if checkpoint_every and step % checkpoint_every == 0:
-                checkpoint_path = checkpoint_dir / f"step_{step:08d}.pt"
-                _save_checkpoint(
-                    model=model,
-                    cfg=cfg,
-                    train_player_indices=train_player_indices,
-                    step=step,
-                    epoch=next_epoch,
-                    optimizer=optimizer,
-                    output=checkpoint_path,
-                )
-                log.info("periodic checkpoint written to %s", checkpoint_path)
+                save_periodic("periodic")
             # Relative to this run: on a resume `step` starts in the thousands,
             # and max_steps is how many more to do, not where to stop.
             if max_steps is not None and step - start_step >= max_steps:
                 break
         if max_steps is not None and step - start_step >= max_steps:
             break
+        # Exactly on the boundary, so epoch_sweep scores the epoch's own weights
+        # and a resume from it starts the next epoch cleanly.
+        if checkpoint_every_epochs and next_epoch % checkpoint_every_epochs == 0:
+            save_periodic(f"epoch {next_epoch}")
 
     if val_loader is not None and step != validated_at:
         val_loss, val_top1 = validate(

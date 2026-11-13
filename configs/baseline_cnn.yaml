@@ -64,7 +64,11 @@ train:
   val_every_steps: 500
   val_games: 1024
   log_file: data/processed/checkpoints/baseline_cnn.log
-  checkpoint_every_steps: 1000
+  # One checkpoint at the end of every epoch: exactly what epoch_sweep scores and
+  # a clean point to resume from. Every 1,000 steps used to cost ~46 GB per
+  # 20-epoch run (91 MB each); a mid-epoch one cannot be resumed exactly anyway.
+  checkpoint_every_epochs: 1
+  checkpoint_every_steps: null
   checkpoint_dir: data/processed/checkpoints/baseline_cnn
   checkpoint: data/processed/checkpoints/baseline_cnn.pt
 
