@@ -52,32 +52,61 @@ def cmd_build_dataset(cfg) -> None:
 
 
 def cmd_make_splits(cfg) -> None:
-    """Assign every player to train/val/test (8:1:1, stratified on eligibility)."""
+    """Assign every player to train/val/test, stratified on candidate eligibility.
+
+    With ``split.n_heavy`` set the candidates come in two tiers and their counts
+    and thresholds are read from ``split.*``; without it the single-tier layout
+    derives them from the ``eval.*`` settings, as it always has.
+    """
     store = GameStore.open(cfg.get_path("data.store_dir"))
+    common = {
+        "out_path": cfg.get_path("split.path"),
+        "ratios": tuple(cfg.dotted("split.ratios", [8, 1, 1])),
+        "seed": cfg.dotted("split.seed", 0),
+        "return_fill_to_train": cfg.dotted("split.return_fill_to_train", False),
+    }
+    n_heavy = cfg.dotted("split.n_heavy", None)
+    if n_heavy is None:
+        build_splits(
+            store,
+            n_candidates=cfg.dotted("eval.n_candidates", 400),
+            min_candidate_games=(
+                cfg.dotted("eval.gallery_size", 100) + max(cfg.dotted("eval.query_sizes", [20]))
+            ),
+            black_only=cfg.dotted("eval.black_only", True),
+            **common,
+        )
+        return
     build_splits(
         store,
-        out_path=cfg.get_path("split.path"),
-        ratios=tuple(cfg.dotted("split.ratios", [8, 1, 1])),
-        n_candidates=cfg.dotted("eval.n_candidates", 400),
-        min_candidate_games=(
-            cfg.dotted("eval.gallery_size", 100) + max(cfg.dotted("eval.query_sizes", [20]))
-        ),
-        black_only=cfg.dotted("eval.black_only", True),
-        seed=cfg.dotted("split.seed", 0),
-        return_fill_to_train=cfg.dotted("split.return_fill_to_train", False),
+        n_candidates=cfg.dotted("split.n_candidates", 600),
+        min_candidate_games=cfg.dotted("split.min_candidate_games", 15),
+        n_heavy=n_heavy,
+        min_heavy_black_games=cfg.dotted("split.min_heavy_black_games", 120),
+        require_both_colors=cfg.dotted("split.require_both_colors", True),
+        **common,
     )
 
 
 def cmd_make_eval(cfg) -> None:
-    """Build the mock candidate pools and questions for val and test."""
+    """Build the mock candidate pools and questions for val and test.
+
+    ``eval.candidates`` picks the pool: ``all`` candidates of the split, or only
+    its ``heavy`` tier (the first official test set needs 120 black games each).
+    """
     store = GameStore.open(cfg.get_path("data.store_dir"))
     splits = load_splits(cfg.get_path("split.path"))
+    which = cfg.dotted("eval.candidates", "all")
+    if which not in {"all", "heavy"}:
+        raise SystemExit(f"eval.candidates must be 'all' or 'heavy', got {which!r}")
 
     for split in ("val", "test"):
         build_local_eval(
             store,
             out_dir=cfg.get_path("eval.out_dir"),
-            candidate_players=players_in(splits, split, candidates_only=True),
+            candidate_players=players_in(
+                splits, split, candidates_only=True, heavy_only=which == "heavy"
+            ),
             split=split,
             gallery_size=cfg.dotted("eval.gallery_size"),
             query_sizes=tuple(cfg.dotted("eval.query_sizes")),
