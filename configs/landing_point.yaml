@@ -1,0 +1,11 @@
+inherits: baseline_cnn.yaml
+
+# Board projection ablation: the features at the played point plus a global
+# pool (model.global_pool, default mean_max) and a learned embedding of the
+# point, instead of one Linear over the whole flattened 128x19x19 map.
+model:
+  board_projection: landing_point
+
+# Own output folder, so the run cannot overwrite the baseline's checkpoints.
+run:
+  name: landing_point

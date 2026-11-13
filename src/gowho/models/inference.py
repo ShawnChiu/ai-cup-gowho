@@ -10,7 +10,7 @@ import numpy as np
 import torch
 
 from ..features import sample_plies
-from ..sgf import parse_moves
+from ..sgf import parse_handicap, parse_moves
 from .model import GoWhoModel
 from .spec import FeatureSpec, game_frames
 
@@ -149,6 +149,13 @@ def encode_sgfs(
     try:
         for i, sgf in enumerate(sgfs):
             moves = parse_moves(sgf)
+            handicap = None
+            if spec.handicap_plane:
+                handicap = parse_handicap(sgf)
+                if handicap is None:
+                    raise ValueError(
+                        f"game {i} has no HD tag, which this checkpoint's handicap plane needs"
+                    )
             me_is_black = True if colors is None else _is_black(colors[i])
             rng = np.random.default_rng(_game_seed(sgf, seed))
             transforms = range(8) if d4_tta else (None,)
@@ -158,8 +165,8 @@ def encode_sgfs(
                     me_is_black,
                     spec.k_plies,
                     rng,
-                    opening_moves=spec.opening_moves,
-                    opening_fraction=spec.opening_fraction,
+                    opening_moves=spec.opening_moves_for(me_is_black),
+                    opening_fraction=spec.opening_fraction_for(me_is_black),
                 )
                 for transform in transforms:
                     result = game_frames(
@@ -171,6 +178,7 @@ def encode_sgfs(
                         transform_override=transform,
                         plies_override=plies,
                         return_plies=use_real_move_positions,
+                        handicap=handicap,
                     )
                     if use_real_move_positions:
                         frames, _ = result

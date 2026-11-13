@@ -106,10 +106,9 @@ def _run_ngram(cfg, log) -> tuple[object, np.ndarray, np.ndarray, np.ndarray, st
         raise SystemExit(f"{paths.candidates_csv} missing; run `make eval-split` first")
 
     candidates = pd.read_csv(paths.candidates_csv)
-    by_player = {
-        pid: group["sgf_content"].tolist()
-        for pid, group in candidates.groupby("player_id", sort=True)
-    }
+    groups = list(candidates.groupby("player_id", sort=True))
+    by_player = {pid: group["sgf_content"].tolist() for pid, group in groups}
+    colors_by_player = {pid: group["color"].tolist() for pid, group in groups}
     log.info("fitting on %d candidates", len(by_player))
 
     matcher = OpeningNgramMatcher(
@@ -117,12 +116,14 @@ def _run_ngram(cfg, log) -> tuple[object, np.ndarray, np.ndarray, np.ndarray, st
         orders=tuple(cfg.dotted("ngram.orders", [1, 2, 3])),
         min_df=cfg.dotted("ngram.min_df", 2),
         sublinear_tf=cfg.dotted("ngram.sublinear_tf", True),
-    ).fit(by_player)
+        own_moves=cfg.dotted("ngram.own_moves", False),
+    ).fit(by_player, colors_by_player)
 
-    meta, question_sgfs, _ = load_questions(paths.questions_csv)
+    meta, question_sgfs, question_colors = load_questions(paths.questions_csv)
     scores = matcher.score(
         question_sgfs,
         query_aggregation=cfg.dotted("ngram.query_aggregation", "mean"),
+        question_colors=question_colors,
     )
     if cfg.dotted("ngram.csls", False):
         scores = csls(scores, k=cfg.dotted("ngram.csls_k", 10))
@@ -248,6 +249,18 @@ def cmd_train(cfg) -> None:
     train_model(cfg)
 
 
+def _handicaps(sgfs, label: str) -> list[int]:
+    """The HD tag of every SGF; a record without one is an error, not a guess."""
+    from .sgf import parse_handicap
+
+    values = [parse_handicap(sgf) for sgf in sgfs]
+    if any(value is None for value in values):
+        raise SystemExit(
+            f"{label}: an SGF has no HD tag; rebuild the eval set from an HD-aware store"
+        )
+    return values
+
+
 def cmd_cnn_eval(cfg) -> None:
     """Evaluate a trained CNN/Transformer by prototype similarity."""
     import torch
@@ -342,6 +355,16 @@ def cmd_cnn_eval(cfg) -> None:
             cnn_weight=cfg.dotted("ensemble.cnn_weight", 0.5),
             normalize=cfg.dotted("ensemble.normalize", True),
         )
+    hd_weight = cfg.dotted("eval.hd_prior_weight", 0.0)
+    if hd_weight:
+        from .matching import apply_handicap_prior, handicap_log_likelihood
+
+        loglik = handicap_log_likelihood(
+            [_handicaps(games, "questions") for games in question_sgfs],
+            [_handicaps(gallery["sgf_content"], "candidates") for _, gallery in galleries],
+            prior_strength=cfg.dotted("eval.hd_prior_strength", 2.0),
+        )
+        scores = apply_handicap_prior(scores, loglik, hd_weight)
     if cfg.dotted("eval.rank_filter", False):
         from .matching import filter_by_rank
 
@@ -374,6 +397,51 @@ def cmd_cnn_eval(cfg) -> None:
     log.info("CNN/Transformer prototype evaluation [%s split]\n%s", split, result)
 
 
+def cmd_attention_stats(cfg) -> None:
+    """Where the Transformer's attention lands, bucketed by real ply and colour."""
+    from .models.attention import PLY_BINS, attention_stats
+    from .models.inference import load_checkpoint
+    from .utils.device import resolve_device
+
+    log = get_logger()
+    device = resolve_device(cfg.dotted("eval.device", "auto"))
+    checkpoint = cfg.get_path("train.checkpoint")
+    model, spec = load_checkpoint(checkpoint, device)
+    store = GameStore.open(cfg.get_path("data.store_dir"))
+    split = cfg.dotted("attention.split", "val")
+    players = players_in(load_splits(cfg.get_path("split.path")), split)
+    per_color = cfg.dotted("attention.games_per_color", 1000)
+    in_split = store.meta["player_idx"].isin(players).to_numpy()
+    colors = store.meta["color"].to_numpy()
+    rng = np.random.default_rng(cfg.dotted("seed", 0))
+    rows = []
+    for color in ("B", "W"):
+        pool = np.flatnonzero(in_split & (colors == color))
+        rows.append(rng.choice(pool, size=min(per_color, len(pool)), replace=False))
+    rows = np.sort(np.concatenate(rows))
+    log.info("attention over %d %s games, spec=%s", len(rows), split, spec)
+
+    table = attention_stats(
+        model,
+        store,
+        rows,
+        spec=spec,
+        device=device,
+        batch_size=cfg.dotted("eval.embedding_batch_size", 32),
+        seed=cfg.dotted("seed", 0),
+        ply_bins=cfg.dotted("attention.ply_bins", PLY_BINS),
+    )
+    out = cfg.get_path("attention.out", str(checkpoint.with_name("attention.csv")))
+    out.parent.mkdir(parents=True, exist_ok=True)
+    table.to_csv(out, index=False)
+    for value in ("attention_share", "lift"):
+        pivot = table.pivot_table(
+            index=["color", "layer"], columns="ply_bin", values=value, sort=False
+        )
+        log.info("%s by ply\n%s", value, pivot.round(3).to_string())
+    log.info("attention table written to %s", out)
+
+
 def apply_run_name(cfg, explicit: set[str]) -> None:
     """Send a named run's outputs to ``runs/<name>/`` instead of the defaults.
 
@@ -403,6 +471,7 @@ COMMANDS = {
     "ngram": cmd_ngram,
     "rank-eval": cmd_rank_eval,
     "cnn-eval": cmd_cnn_eval,
+    "attention-stats": cmd_attention_stats,
     "train": cmd_train,
 }
 

@@ -1,0 +1,11 @@
+inherits: baseline_cnn.yaml
+
+# Board projection ablation: a 1x1 conv down to 16 channels before the
+# flatten + Linear, which keeps every point's position at an eighth of the
+# projection's weights.
+model:
+  board_projection: bottleneck
+
+# Own output folder, so the run cannot overwrite the baseline's checkpoints.
+run:
+  name: bottleneck

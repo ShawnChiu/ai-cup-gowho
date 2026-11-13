@@ -30,6 +30,9 @@ class GoWhoModel(nn.Module):
         n_ranks: int = len(RANKS),
         use_real_move_positions: bool = False,
         sequence_pooling: str = "mean",
+        board_projection: str = "flatten",
+        global_pool: str = "mean_max",
+        played_channel: int | None = None,
     ) -> None:
         super().__init__()
         self.encoder = GameEncoder(
@@ -44,6 +47,9 @@ class GoWhoModel(nn.Module):
             dropout=dropout,
             use_real_move_positions=use_real_move_positions,
             sequence_pooling=sequence_pooling,
+            board_projection=board_projection,
+            global_pool=global_pool,
+            played_channel=played_channel,
         )
         self.identity_head = ArcFaceHead(
             embedding_dim, n_players, scale=arcface_scale, margin=arcface_margin

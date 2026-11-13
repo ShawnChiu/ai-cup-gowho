@@ -122,6 +122,7 @@ scripts/
   epoch_sweep.py   每個 epoch × 評分集的 loss 與準確率
   fusion_sweep.py  n-gram + CNN 融合權重掃描
   plot_sweep.py    把 sweep 結果畫成圖
+  plot_runs.py     多個 run 並排比較：loss 曲線、Top-1 錯誤率、attention lift
 tests/
   reference_board.py   獨立的 naive 圍棋實作，交叉驗證 board.py
 ```

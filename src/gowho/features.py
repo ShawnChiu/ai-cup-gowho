@@ -44,11 +44,38 @@ C_PLAYED = C_IS_BLACK + 1
 NUM_CHANNELS = C_PLAYED + 1
 
 
-def num_channels(history_planes: int = N_HISTORY) -> int:
-    """Return the input channel count for a chosen history length."""
+#: ``features.situation`` -> how many planes it appends after the base layout.
+#: ``captures`` adds my/their capture counts as constant planes; the influence
+#: variant adds my/their distance-based territory estimate on top.
+SITUATION_CHANNELS = {"none": 0, "captures": 2, "captures_influence": 4}
+
+#: Capture counts are divided by this, so a typical game stays under 1.
+CAPTURE_SCALE = 50.0
+
+#: Influence reaches this many points (Manhattan) out from a stone, halving per step.
+INFLUENCE_RADIUS = 4
+
+
+def situation_channels(situation: str = "none") -> int:
+    if situation not in SITUATION_CHANNELS:
+        raise ValueError(
+            f"features.situation must be one of {tuple(SITUATION_CHANNELS)}, got {situation!r}"
+        )
+    return SITUATION_CHANNELS[situation]
+
+
+def num_channels(
+    history_planes: int = N_HISTORY, situation: str = "none", handicap_plane: bool = False
+) -> int:
+    """Return the input channel count for a chosen history length, situation and handicap."""
     if history_planes < 0:
         raise ValueError("history_planes must be non-negative")
-    return C_HISTORY + history_planes + 6
+    return C_HISTORY + history_planes + 6 + situation_channels(situation) + int(handicap_plane)
+
+
+def played_channel(history_planes: int = N_HISTORY) -> int:
+    """Index of the played-move plane, which situation planes are appended after."""
+    return C_HISTORY + history_planes + 5
 
 
 #: Moves past this are treated as "late game" when normalising the ply plane.
@@ -164,6 +191,83 @@ def _fill_planes(boards, kos, plies, moves, me, out, history_planes):
         out[i, c_played, moves[t]] = 1.0
 
 
+def _build_influence_offsets() -> tuple[np.ndarray, np.ndarray]:
+    """``(361, n)`` points within INFLUENCE_RADIUS of each point (-1 padded) and their weights."""
+    rows, cols = np.divmod(np.arange(NUM_POINTS), BOARD_SIZE)
+    dist = np.abs(rows[:, None] - rows[None, :]) + np.abs(cols[:, None] - cols[None, :])
+    width = int((dist <= INFLUENCE_RADIUS).sum(axis=1).max())
+    points = np.full((NUM_POINTS, width), -1, np.int16)
+    weights = np.zeros((NUM_POINTS, width), np.float32)
+    for p in range(NUM_POINTS):
+        near = np.flatnonzero(dist[p] <= INFLUENCE_RADIUS)
+        points[p, : near.size] = near
+        weights[p, : near.size] = 0.5 ** dist[p, near]
+    return points, weights
+
+
+_INF_POINTS, _INF_WEIGHTS = _build_influence_offsets()
+
+
+@njit(cache=True)
+def _fill_situation(boards, plies, moves, me, out, c0, influence, inf_points, inf_weights):
+    """Append capture (and optionally influence) planes starting at channel ``c0``.
+
+    Captures are not tracked by the replay, but they fall out of it: stones a
+    colour has placed before ply ``t`` minus the ones still on the board.
+    Influence gives every point the sum of ``0.5 ** distance`` over each
+    side's stones within INFLUENCE_RADIUS; the difference, clipped to [0, 1],
+    is split into a "mine" plane and a "theirs" plane.
+    """
+    them = 3 - me
+    me_parity = 0 if me == 1 else 1
+    inf_me = np.zeros(NUM_POINTS, np.float32)
+    inf_them = np.zeros(NUM_POINTS, np.float32)
+    for i in range(boards.shape[0]):
+        board = boards[i]
+        t = plies[i]
+        placed_me = 0
+        placed_them = 0
+        for j in range(t):
+            if moves[j] < NUM_POINTS:  # a pass places nothing
+                if j % 2 == me_parity:
+                    placed_me += 1
+                else:
+                    placed_them += 1
+        on_me = 0
+        on_them = 0
+        for p in range(NUM_POINTS):
+            if board[p] == me:
+                on_me += 1
+            elif board[p] == them:
+                on_them += 1
+        # Stones of theirs gone from the board are the ones I took, and vice versa.
+        my_captures = (placed_them - on_them) / CAPTURE_SCALE
+        their_captures = (placed_me - on_me) / CAPTURE_SCALE
+        for p in range(NUM_POINTS):
+            out[i, c0, p] = my_captures
+            out[i, c0 + 1, p] = their_captures
+
+        if influence:
+            inf_me[:] = 0.0
+            inf_them[:] = 0.0
+            for s in range(NUM_POINTS):
+                v = board[s]
+                if v == 0:
+                    continue
+                for k in range(inf_points.shape[1]):
+                    q = inf_points[s, k]
+                    if q < 0:
+                        break
+                    if v == me:
+                        inf_me[q] += inf_weights[s, k]
+                    else:
+                        inf_them[q] += inf_weights[s, k]
+            for p in range(NUM_POINTS):
+                diff = inf_me[p] - inf_them[p]
+                out[i, c0 + 2, p] = min(diff, 1.0) if diff > 0 else 0.0
+                out[i, c0 + 3, p] = min(-diff, 1.0) if diff < 0 else 0.0
+
+
 def game_planes(
     moves: np.ndarray,
     plies: np.ndarray,
@@ -171,6 +275,9 @@ def game_planes(
     *,
     transform: int = 0,
     history_planes: int = N_HISTORY,
+    situation: str = "none",
+    handicap_plane: bool = False,
+    handicap: int = 0,
 ) -> np.ndarray:
     """Build input planes for one game at the given plies.
 
@@ -181,9 +288,18 @@ def game_planes(
         me_is_black: whether ``player_id`` held black in this game.
         transform: dihedral transform to apply first, e.g. from
             :func:`canonical_transform` or a random augmentation.
+        situation: extra planes appended after the base layout, one of
+            :data:`SITUATION_CHANNELS`.
+        handicap_plane: append one last constant plane, 1 when the game was
+            played with ``HD[1]`` (white gave black the first move without
+            komi) and 0 otherwise. ``HD[2]`` and up are 0 too: those records
+            carry no handicap stones, so the board they replay is not the real
+            one anyway, and the official questions never have them.
+        handicap: the game's ``HD[n]`` value; only read with ``handicap_plane``.
 
     Returns:
-        ``(len(plies), NUM_CHANNELS, 19, 19)`` float32.
+        ``(len(plies), num_channels(history_planes, situation, handicap_plane), 19, 19)``
+        float32.
     """
     moves = apply_d4(np.ascontiguousarray(moves, dtype=np.uint16), transform)
     plies = np.ascontiguousarray(plies, dtype=np.int32)
@@ -196,9 +312,23 @@ def game_planes(
         raise ValueError("ply index past the end of the game")
 
     boards, kos = snapshots(moves, plies)
-    channels = num_channels(history_planes)
+    channels = num_channels(history_planes, situation, handicap_plane)
     out = np.zeros((len(plies), channels, NUM_POINTS), dtype=np.float32)
     _fill_planes(boards, kos, plies, moves, me, out, history_planes)
+    if situation != "none":
+        _fill_situation(
+            boards,
+            plies,
+            moves,
+            me,
+            out,
+            played_channel(history_planes) + 1,
+            situation == "captures_influence",
+            _INF_POINTS,
+            _INF_WEIGHTS,
+        )
+    if handicap_plane and handicap == 1:
+        out[:, -1] = 1.0
     return out.reshape(len(plies), channels, BOARD_SIZE, BOARD_SIZE)
 
 
@@ -216,6 +346,10 @@ def sample_plies(
     Fuseki choice is the most stereotyped part of a game, so half the budget goes
     to the first ``opening_moves`` plies and half to the rest. Falls back to
     sampling with replacement only when a game is too short to fill the quota.
+
+    ``opening_fraction=0`` is strict: the opening gets nothing, not even the
+    remainder a short game leaves over, and the padding resamples the later
+    plies. Only a game that never leaves the opening falls back to it.
     """
     parity = 0 if me_is_black else 1
     own = np.arange(parity, n_moves, 2, dtype=np.int32)
@@ -224,10 +358,12 @@ def sample_plies(
 
     split = np.searchsorted(own, opening_moves)
     early, late = own[:split], own[split:]
+    strict_late = opening_fraction == 0 and late.size > 0
 
     n_early = min(int(round(k * opening_fraction)), early.size)
     n_late = min(k - n_early, late.size)
-    n_early = min(k - n_late, early.size)  # give the remainder back to the opening
+    if not strict_late:
+        n_early = min(k - n_late, early.size)  # give the remainder back to the opening
 
     picks = [
         rng.choice(early, size=n_early, replace=False),
@@ -236,7 +372,8 @@ def sample_plies(
     chosen = np.concatenate(picks)
 
     if chosen.size < k:  # very short game: pad by resampling
-        extra = rng.choice(own, size=k - chosen.size, replace=True)
+        pool = late if strict_late else own
+        extra = rng.choice(pool, size=k - chosen.size, replace=True)
         chosen = np.concatenate([chosen, extra])
 
     chosen.sort()
