@@ -335,6 +335,16 @@ def train_model(cfg) -> Path:
         keep = keep & (store.meta["color"] == "B").to_numpy()
     elif colors != "both":
         raise ValueError(f"train.colors must be 'both' or 'black', got {colors!r}")
+    # HD[2+] records carry no setup stones and their B/W labels are swapped, so
+    # the "player's" plies are the opponent's (docs/analysis.md section 3); no
+    # official test game is past HD[1].
+    max_handicap = cfg.dotted("train.max_handicap", None)
+    if max_handicap is not None:
+        if "hd" not in store.meta.columns:
+            raise ValueError("train.max_handicap needs the store's hd column; rebuild the store")
+        even = (store.meta["hd"] <= max_handicap).to_numpy()
+        log.info("train.max_handicap=%d drops %d games", max_handicap, int((keep & ~even).sum()))
+        keep = keep & even
     rows = np.flatnonzero(keep)
     if not len(rows):
         raise ValueError("train split contains no games")

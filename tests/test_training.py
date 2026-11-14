@@ -752,3 +752,25 @@ def test_handicap_frames_follow_the_store(store_dir):
 
 def test_old_spec_dicts_load_without_the_handicap_plane():
     assert FeatureSpec.from_dict({"k_plies": 4}).handicap_plane is False
+
+
+def test_training_can_leave_out_handicap_games(cfg, store_dir, monkeypatch):
+    _with_hd(store_dir, [0, 1, 2, 0, 3, 1])
+    seen = []
+
+    class Recording(GameDataset):
+        def __init__(self, store, rows, *args, **kwargs):
+            seen.append(store.meta["hd"].to_numpy()[rows])
+            super().__init__(store, rows, *args, **kwargs)
+
+    monkeypatch.setattr(training, "GameDataset", Recording)
+    cfg["train"]["max_handicap"] = 1
+    train_model(cfg)
+    assert seen and all((hd <= 1).all() for hd in seen)
+    assert sum(len(hd) for hd in seen) == 4
+
+
+def test_max_handicap_needs_the_store_hd_column(cfg):
+    cfg["train"]["max_handicap"] = 1
+    with pytest.raises(ValueError, match="hd column"):
+        train_model(cfg)
