@@ -232,3 +232,99 @@ def test_gallery_hubness_flags_the_candidate_near_everyone():
     protos = M.colour_prototypes(emb, owner, black, 5)
     penalty = M.gallery_hubness(emb, owner, black, protos, k=6)
     assert penalty.argmax() == 4
+
+
+def test_colour_game_scores_pick_the_prototype_of_the_game_colour():
+    from gowho.matching import colour_game_scores
+
+    protos = np.array([[[1.0, 0.0]], [[0.0, 1.0]]])  # black, white; one candidate
+    games = np.array([[1.0, 0.0], [1.0, 0.0]])
+    np.testing.assert_allclose(colour_game_scores(games, [True, False], protos), [[1.0], [0.0]])
+
+
+def test_mean_pooling_matches_score_colour_prototypes():
+    from gowho.matching import (
+        colour_game_scores,
+        colour_prototypes,
+        pool_questions,
+        score_colour_prototypes,
+    )
+
+    rng = np.random.default_rng(0)
+    gallery = M.l2_normalize(rng.normal(size=(12, 8)))
+    owner = np.repeat(np.arange(4), 3)
+    black = rng.random(12) < 0.5
+    protos = colour_prototypes(gallery, owner, black, 4)
+    queries = M.l2_normalize(rng.normal(size=(5, 8)))
+    q_black = np.array([True, False, True, True, False])
+    question = np.array([0, 0, 1, 2, 2])
+    expected = score_colour_prototypes(queries, q_black, protos, question)
+    pooled = pool_questions(colour_game_scores(queries, q_black, protos), question)
+    np.testing.assert_allclose(pooled, expected, rtol=1e-6)
+
+
+def test_softmax_mean_lets_one_decisive_game_outvote_a_vague_one():
+    from gowho.matching import pool_questions
+
+    # Game 0 is sure of candidate 0; game 1 mildly prefers candidates 1 and 2.
+    per_game = np.array([[0.90, 0.50, 0.50], [0.10, 0.75, 0.70]])
+    question = np.array([0, 0])
+    assert pool_questions(per_game, question, method="mean").argmax() == 1
+    assert pool_questions(per_game, question, method="softmax_mean").argmax() == 0
+    # One game: the row is that game's log-softmax, so it exponentiates to 1.
+    one = pool_questions(per_game[:1], np.array([0]), method="softmax_mean")
+    np.testing.assert_allclose(np.exp(one).sum(), 1.0, rtol=1e-6)
+    with pytest.raises(ValueError, match="method"):
+        pool_questions(per_game, question, method="logprob")
+
+
+def test_summed_log_softmax_would_rank_like_the_mean():
+    """Why there is no log-probability sum: it never changes the order."""
+    rng = np.random.default_rng(0)
+    per_game = rng.normal(size=(6, 9))
+    logits = per_game / 0.05
+    log_softmax = (
+        logits
+        - np.log(np.exp(logits - logits.max(1, keepdims=True)).sum(1, keepdims=True))
+        - logits.max(1, keepdims=True)
+    )
+    question = np.repeat(np.arange(3), 2)
+    summed = np.zeros((3, 9))
+    np.add.at(summed, question, log_softmax)
+    mean = M.pool_questions(per_game, question, method="mean")
+    assert (summed.argsort(1) == mean.argsort(1)).all()
+
+
+def test_z_mean_gives_every_game_the_same_say():
+    from gowho.matching import pool_questions
+
+    # Game 0 spreads wide and barely prefers 0 over 1; game 1 is tight but
+    # clearly prefers 1 relative to its own spread.
+    per_game = np.array([[0.9, 0.8, 0.0], [0.50, 0.56, 0.50]])
+    question = np.array([0, 0])
+    assert pool_questions(per_game, question, method="mean").argmax() == 0
+    assert pool_questions(per_game, question, method="z_mean").argmax() == 1
+
+
+def test_znorm_rows_standardises_every_row():
+    from gowho.matching import znorm_rows
+
+    scores = np.array([[1.0, 2.0, 3.0], [10.0, 10.0, 40.0]])
+    z = znorm_rows(scores)
+    np.testing.assert_allclose(z.mean(axis=1), 0.0, atol=1e-6)
+    np.testing.assert_allclose(z.std(axis=1), 1.0, atol=1e-6)
+    assert (z.argmax(axis=1) == scores.argmax(axis=1)).all()
+
+
+def test_linear_probe_recovers_separable_candidates():
+    from gowho.matching import linear_probe_scores
+
+    rng = np.random.default_rng(0)
+    centres = M.l2_normalize(rng.normal(size=(5, 16)))
+    owner = np.repeat(np.arange(5), 6)
+    gallery = M.l2_normalize(centres[owner] + 0.1 * rng.normal(size=(30, 16)))
+    truth = np.array([3, 0, 4])
+    queries = M.l2_normalize(centres[np.repeat(truth, 2)] + 0.1 * rng.normal(size=(6, 16)))
+    scores = linear_probe_scores(gallery, owner, queries, np.repeat(np.arange(3), 2), c=10.0)
+    assert scores.shape == (3, 5)
+    assert (scores.argmax(axis=1) == truth).all()

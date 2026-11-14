@@ -4,7 +4,7 @@ This stage matters as much as the encoder. The same embeddings can gain several
 points of Top-5 purely from how query and gallery games are pooled and how the
 resulting score matrix is normalised, and none of it needs retraining.
 
-Five ideas live here, cheapest first:
+Six ideas live here, cheapest first:
 
 * **pooling** -- averaging a candidate's gallery games into one prototype is the
   obvious move, but scoring every query game against every gallery game and
@@ -17,6 +17,9 @@ Five ideas live here, cheapest first:
 * **handicap prior** -- how often a player takes black with no komi (``HD[1]``)
   is a habit that shows in their gallery; a smoothed Bernoulli log-likelihood
   of the query's HD tags is added as a soft bonus, like the rank prior;
+* **question pooling** -- a question's games can be averaged, or turned into
+  per-game softmax distributions first and those averaged
+  (:func:`pool_questions`), which lets a decisive game outweigh a vague one;
 * **balanced assignment** -- the Public set has 400 questions and 400 candidates.
   *If* the organisers made that a bijection, Sinkhorn balancing beats independent
   argmax. This is an untested guess about the data; verify it against the
@@ -155,8 +158,7 @@ def score_colour_prototypes(
         protos: :func:`colour_prototypes` output.
         question: ``(n_games,)`` question index per game, covering ``0..n-1``.
     """
-    is_black = np.asarray(is_black, dtype=bool)
-    per_game = np.where(is_black[:, None], queries @ protos[0].T, queries @ protos[1].T)
+    per_game = colour_game_scores(queries, is_black, protos)
     n_questions = int(question.max()) + 1
     sums = np.zeros((n_questions, protos.shape[1]), dtype=np.float64)
     np.add.at(sums, question, per_game)
@@ -164,6 +166,107 @@ def score_colour_prototypes(
     if np.any(counts == 0):
         raise ValueError("a question has no games")
     return (sums / counts[:, None]).astype(np.float32)
+
+
+def colour_game_scores(queries: np.ndarray, is_black: np.ndarray, protos: np.ndarray) -> np.ndarray:
+    """Cosine of every query game with the same-colour prototypes: ``(n_games, n_candidates)``."""
+    is_black = np.asarray(is_black, dtype=bool)
+    return np.where(is_black[:, None], queries @ protos[0].T, queries @ protos[1].T)
+
+
+def pool_questions(
+    per_game: np.ndarray,
+    question: np.ndarray,
+    *,
+    method: str = "mean",
+    temperature: float = 0.05,
+) -> np.ndarray:
+    """Fold per-game candidate scores into one row per question.
+
+    ``mean``
+        Average the games' scores: what :func:`score_colour_prototypes` does.
+        Adding the games' softmax log-probabilities ranks exactly the same --
+        each game's normaliser is the same for every candidate -- so that is
+        not offered separately.
+    ``softmax_mean``
+        Turn each game's row into a softmax over the candidates at
+        ``temperature`` and average the probabilities; the row is the log of
+        that mixture. A game that singles one candidate out puts its whole mass
+        there, while a lukewarm game spreads it, so one decisive game can
+        outvote several vague ones -- the opposite of averaging cosines, where
+        every game moves every candidate by the same kind of amount.
+    ``z_mean``
+        Standardise each game's row (zero mean, unit spread) before averaging,
+        so every game gets the same say whatever the spread of its cosines.
+
+    Args:
+        per_game: ``(n_games, n_candidates)``.
+        question: ``(n_games,)`` question index per game, covering ``0..n-1``.
+    """
+    question = np.asarray(question)
+    n_questions = int(question.max()) + 1
+    counts = np.bincount(question, minlength=n_questions)
+    if np.any(counts == 0):
+        raise ValueError("a question has no games")
+    rows = per_game.astype(np.float64)
+    if method == "softmax_mean":
+        if temperature <= 0:
+            raise ValueError(f"temperature must be positive, got {temperature}")
+        logits = rows / temperature
+        rows = np.exp(logits - _logsumexp(logits, axis=1, keepdims=True))
+    elif method == "z_mean":
+        rows = znorm_rows(rows).astype(np.float64)
+    elif method != "mean":
+        raise ValueError(f"method must be 'mean', 'softmax_mean' or 'z_mean', got {method!r}")
+    sums = np.zeros((n_questions, per_game.shape[1]), dtype=np.float64)
+    np.add.at(sums, question, rows)
+    pooled = sums / counts[:, None]
+    if method == "softmax_mean":
+        pooled = np.log(np.maximum(pooled, 1e-300))
+    return pooled.astype(np.float32)
+
+
+def znorm_rows(scores: np.ndarray) -> np.ndarray:
+    """Centre each question's row and scale it to unit standard deviation.
+
+    A 1-game question's scores spread wider than a 5-game question's, so a
+    fixed hub penalty or fusion weight bites differently on each; on z-scores
+    it means the same thing for every question.
+    """
+    centred = scores - scores.mean(axis=1, keepdims=True)
+    return (centred / np.maximum(scores.std(axis=1, keepdims=True), 1e-12)).astype(np.float32)
+
+
+def linear_probe_scores(
+    gallery: np.ndarray,
+    owner: np.ndarray,
+    queries: np.ndarray,
+    question: np.ndarray,
+    *,
+    c: float = 1.0,
+    seed: int = 0,
+) -> np.ndarray:
+    """Train a multinomial logistic regression on the gallery, score questions with it.
+
+    Uses the candidate pool only as labelled input to the scoring rule, as the
+    competition Q&A allows (Q10): the encoder is untouched. Each query game
+    gets a log-probability over the candidates and a question adds its games'.
+
+    Returns:
+        ``(n_questions, n_candidates)`` summed log-probabilities.
+    """
+    from sklearn.linear_model import LogisticRegression
+
+    probe = LogisticRegression(C=c, max_iter=300, random_state=seed)
+    probe.fit(gallery, owner)
+    if not np.array_equal(probe.classes_, np.arange(int(owner.max()) + 1)):
+        raise ValueError("every candidate needs at least one gallery game")
+    per_game = probe.predict_log_proba(queries)
+    question = np.asarray(question)
+    n_questions = int(question.max()) + 1
+    sums = np.zeros((n_questions, per_game.shape[1]), dtype=np.float64)
+    np.add.at(sums, question, per_game)
+    return sums.astype(np.float32)
 
 
 def gallery_hubness(
