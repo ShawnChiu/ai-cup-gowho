@@ -37,3 +37,7 @@ eval:
   # Answers may repeat and some candidates answer nothing (600 vs 400).
   unique_answers: false
   seed: 0
+  # Neither official set has a game past HD[1]. An HD[2+] record has no setup
+  # stones and swapped B/W labels (docs/analysis.md section 3), so keep them
+  # out; the ~3% of candidates left short of games are dropped from the pool.
+  max_handicap: 1
