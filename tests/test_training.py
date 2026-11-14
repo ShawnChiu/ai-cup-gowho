@@ -790,3 +790,22 @@ def test_episode_training_refuses_weighted_sampling(cfg):
     cfg["train"]["sampling"] = "sqrt"
     with pytest.raises(ValueError, match="train.episode"):
         train_model(cfg)
+
+
+def test_encoding_can_return_each_stratified_draw(cfg):
+    model, spec = load_checkpoint(train_model(cfg), torch.device("cpu"))
+    sgfs = [moves_to_sgf(_moves(g)) for g in range(3)]
+    kwargs = {"spec": spec, "device": torch.device("cpu"), "samples": 3, "stratified": True}
+
+    draws = encode_sgfs(model, sgfs, return_draws=True, raw=True, **kwargs)
+    assert draws.shape == (3, 3, 16)
+    averaged = encode_sgfs(model, sgfs, raw=True, **kwargs)
+    np.testing.assert_allclose(draws.mean(axis=1), averaged, atol=1e-5)
+    unit = encode_sgfs(model, sgfs, return_draws=True, **kwargs)
+    np.testing.assert_allclose(np.linalg.norm(unit, axis=-1), 1.0, atol=1e-5)
+    # The draws differ from one another, and from the independent sampler's.
+    assert not np.allclose(draws[:, 0], draws[:, 1])
+    independent = encode_sgfs(
+        model, sgfs, raw=True, spec=spec, device=torch.device("cpu"), samples=3
+    )
+    assert not np.allclose(independent, averaged)
