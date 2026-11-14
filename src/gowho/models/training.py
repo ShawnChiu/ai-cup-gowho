@@ -17,6 +17,7 @@ from ..splits import load_splits
 from ..utils.device import resolve_device
 from ..utils.logging import get_logger
 from .dataset import GameDataset
+from .episodes import EpisodeBatchSampler, episode_loss
 from .model import GoWhoModel
 from .spec import FeatureSpec
 
@@ -376,19 +377,59 @@ def train_model(cfg) -> Path:
             replacement=True,
             generator=shuffle_generator,
         )
-    loader = DataLoader(
-        dataset,
-        batch_size=batch_size,
-        shuffle=sampler is None,
-        sampler=sampler,
-        generator=shuffle_generator if sampler is None else None,
-        num_workers=cfg.dotted("train.num_workers", 0),
-        pin_memory=device.type == "cuda",
-        drop_last=False,
-        # Not persistent on purpose: set_epoch below relies on workers being
-        # respawned each epoch to pick up the new sampling seed.
-        persistent_workers=False,
-    )
+    episode = cfg.dotted("train.episode", None) or None
+    episode_sampler = None
+    if episode:
+        if weights is not None:
+            raise ValueError("train.episode picks its own players; leave train.sampling at 'game'")
+        players_per_batch = int(episode["players"])
+        support = int(episode["support"])
+        query_sizes = tuple(episode.get("query_sizes", [1, 2, 3]))
+        games_per_batch = players_per_batch * (support + float(np.mean(query_sizes)))
+        episode_sampler = EpisodeBatchSampler(
+            store.meta["player_idx"].to_numpy()[rows],
+            players_per_batch=players_per_batch,
+            support=support,
+            query_sizes=query_sizes,
+            n_batches=int(episode.get("batches_per_epoch") or len(rows) // games_per_batch),
+            seed=seed,
+        )
+        episode_weight = float(episode.get("weight", 1.0))
+        episode_scale = float(episode.get("scale", cfg.dotted("model.arcface_scale", 32.0)))
+        arcface_weight = float(episode.get("arcface_weight", 1.0))
+        log.info(
+            "episodes: %d players x (%d gallery + %s question) games, %d of %d players eligible,"
+            " %d batches per epoch, weight=%.2f arcface_weight=%.2f",
+            players_per_batch,
+            support,
+            "/".join(str(q) for q in query_sizes),
+            len(episode_sampler.eligible),
+            len(train_player_indices),
+            len(episode_sampler),
+            episode_weight,
+            arcface_weight,
+        )
+        loader = DataLoader(
+            dataset,
+            batch_sampler=episode_sampler,
+            num_workers=cfg.dotted("train.num_workers", 0),
+            pin_memory=device.type == "cuda",
+            persistent_workers=False,
+        )
+    else:
+        loader = DataLoader(
+            dataset,
+            batch_size=batch_size,
+            shuffle=sampler is None,
+            sampler=sampler,
+            generator=shuffle_generator if sampler is None else None,
+            num_workers=cfg.dotted("train.num_workers", 0),
+            pin_memory=device.type == "cuda",
+            drop_last=False,
+            # Not persistent on purpose: set_epoch below relies on workers being
+            # respawned each epoch to pick up the new sampling seed.
+            persistent_workers=False,
+        )
 
     val_loader = None
     if len(val_rows):
@@ -527,6 +568,8 @@ def train_model(cfg) -> Path:
         # Keyed on the epoch, like the dataset's ply sampling: reproducible from
         # one run to the next, and a different order every epoch.
         shuffle_generator.manual_seed(seed + epoch)
+        if episode_sampler is not None:
+            episode_sampler.set_epoch(epoch)
         next_epoch = epoch + 1
         for batch in loader:
             frames, move_positions, player_target, rank_target = _unpack_batch(
@@ -539,10 +582,20 @@ def train_model(cfg) -> Path:
                 else nullcontext()
             )
             with autocast_context:
-                _, player_logits, rank_logits = model(frames, player_target, move_positions)
-                loss = identity_loss(player_logits, player_target) + rank_weight * rank_loss(
-                    rank_logits, rank_target
-                )
+                embedding, player_logits, rank_logits = model(frames, player_target, move_positions)
+                identity_part = identity_loss(player_logits, player_target)
+                rank_part = rank_loss(rank_logits, rank_target)
+                if episode_sampler is None:
+                    loss = identity_part + rank_weight * rank_part
+                else:
+                    episode_part = episode_loss(
+                        embedding, players_per_batch, support, scale=episode_scale
+                    )
+                    loss = (
+                        arcface_weight * identity_part
+                        + rank_weight * rank_part
+                        + episode_weight * episode_part
+                    )
             loss.backward()
             if grad_clip:
                 nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
@@ -554,11 +607,12 @@ def train_model(cfg) -> Path:
             step += 1
             if step == start_step + 1 or step % log_every == 0:
                 log.info(
-                    "epoch=%d step=%d loss=%.5f lr=%.2e",
+                    "epoch=%d step=%d loss=%.5f lr=%.2e%s",
                     epoch + 1,
                     step,
                     loss.item(),
                     current_lr,
+                    "" if episode_sampler is None else f" episode={episode_part.item():.5f}",
                 )
             if val_loader is not None and val_every and step % val_every == 0:
                 val_loss, val_top1 = validate(

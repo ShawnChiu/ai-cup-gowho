@@ -774,3 +774,19 @@ def test_max_handicap_needs_the_store_hd_column(cfg):
     cfg["train"]["max_handicap"] = 1
     with pytest.raises(ValueError, match="hd column"):
         train_model(cfg)
+
+
+def test_episode_training_runs_and_logs_its_loss(cfg, caplog):
+    cfg["train"]["episode"] = {"players": 2, "support": 1, "query_sizes": [1, 2]}
+    cfg["train"]["val_every_steps"] = 0
+    with caplog.at_level(logging.INFO, logger="gowho"):
+        path = train_model(cfg)
+    assert path.exists()
+    assert any("episode=" in record.getMessage() for record in caplog.records)
+
+
+def test_episode_training_refuses_weighted_sampling(cfg):
+    cfg["train"]["episode"] = {"players": 2, "support": 1, "query_sizes": [1]}
+    cfg["train"]["sampling"] = "sqrt"
+    with pytest.raises(ValueError, match="train.episode"):
+        train_model(cfg)
