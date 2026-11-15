@@ -16,6 +16,7 @@ from ..features import num_channels, played_channel
 from ..splits import load_splits
 from ..utils.device import resolve_device
 from ..utils.logging import get_logger
+from .curves import TrainingHistory
 from .dataset import GameDataset
 from .episodes import EpisodeBatchSampler, episode_loss
 from .model import GoWhoModel
@@ -557,6 +558,20 @@ def train_model(cfg) -> Path:
     # GradScaler has nothing to do: its scale would only climb until it
     # overflowed and cost an unscale_ sync every step on the way there.
     amp_enabled = device.type == "cuda" and cfg.dotted("train.amp", True)
+
+    # train_curves.png / train_history.csv next to the final checkpoint, redrawn
+    # every plot_every_epochs epochs and at the end. 0 turns it off.
+    plot_every = cfg.dotted("train.plot_every_epochs", 1) or 0
+    plot_dir = (
+        cfg.get_path("train.plot_dir")
+        if cfg.dotted("train.plot_dir", None)
+        else cfg.get_path("train.checkpoint").parent
+    )
+    plot_title = cfg.dotted("run.name", None) or cfg.get_path("train.checkpoint").stem
+    history = TrainingHistory.resume_from(plot_dir, start_step) if plot_every else None
+    window_loss = window_episode = 0.0
+    window_steps = 0
+
     model.train()
     step = start_step
     # Where a later resume should pick the epoch counter up; the sampling rng is
@@ -597,6 +612,12 @@ def train_model(cfg) -> Path:
                         + episode_weight * episode_part
                     )
             loss.backward()
+            if history is not None:
+                # Detached sums stay on the device: no host sync until the log line.
+                window_loss = window_loss + loss.detach()
+                if episode_sampler is not None:
+                    window_episode = window_episode + episode_part.detach()
+                window_steps += 1
             if grad_clip:
                 nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
             optimizer.step()
@@ -614,12 +635,24 @@ def train_model(cfg) -> Path:
                     current_lr,
                     "" if episode_sampler is None else f" episode={episode_part.item():.5f}",
                 )
+                if history is not None and window_steps:
+                    history.log_train(
+                        step,
+                        epoch + 1,
+                        float(window_loss) / window_steps,
+                        current_lr,
+                        None if episode_sampler is None else float(window_episode) / window_steps,
+                    )
+                    window_loss = window_episode = 0.0
+                    window_steps = 0
             if val_loader is not None and val_every and step % val_every == 0:
                 val_loss, val_top1 = validate(
                     model, val_loader, device, rank_weight=rank_weight, amp=amp_enabled
                 )
                 log.info("validation step=%d loss=%.5f top1=%.4f", step, val_loss, val_top1)
                 validated_at = step
+                if history is not None:
+                    history.log_validation(step, val_loss, val_top1)
             if checkpoint_every and step % checkpoint_every == 0:
                 save_periodic("periodic")
             # Relative to this run: on a resume `step` starts in the thousands,
@@ -632,12 +665,16 @@ def train_model(cfg) -> Path:
         # and a resume from it starts the next epoch cleanly.
         if checkpoint_every_epochs and next_epoch % checkpoint_every_epochs == 0:
             save_periodic(f"epoch {next_epoch}")
+        if history is not None and next_epoch % plot_every == 0:
+            history.save(plot_dir, plot_title)
 
     if val_loader is not None and step != validated_at:
         val_loss, val_top1 = validate(
             model, val_loader, device, rank_weight=rank_weight, amp=amp_enabled
         )
         log.info("validation step=%d loss=%.5f top1=%.4f (final)", step, val_loss, val_top1)
+        if history is not None:
+            history.log_validation(step, val_loss, val_top1)
 
     output = cfg.get_path("train.checkpoint")
     _save_checkpoint(
@@ -650,4 +687,8 @@ def train_model(cfg) -> Path:
         optimizer=optimizer,
     )
     log.info("checkpoint written to %s after %d steps", output, step)
+    if history is not None:
+        curves = history.save(plot_dir, plot_title)
+        if curves is not None:
+            log.info("training curves written to %s", curves)
     return Path(output)

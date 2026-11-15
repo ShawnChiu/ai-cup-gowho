@@ -234,6 +234,21 @@ python -m gowho.cli train --config configs/color_v2.yaml --set run.name=color2_b
 | `features.white_opening_moves` | `null` | 白棋開局到第幾手（棋盤手數）；`null` 跟 `opening_moves`（60）相同 |
 | `train.max_handicap` | `null` | 設成 `1` 排除 HD ≥ 2 的讓子棋（黑白標記相反，見 [analysis.md](analysis.md) 第 3 節） |
 
+## 訓練曲線（自動）
+
+訓練時每個 epoch 結束、以及訓練結束時，會在最終 checkpoint 旁邊（用 `run.name` 時是 `runs/<名稱>/`）更新兩個檔：
+
+- `train_curves.png`：訓練 loss（有模擬考試 loss 時另畫一條）、holdout loss、holdout Top-1、學習率，epoch 交界畫淡線
+- `train_history.csv`：同樣的數字，訓練 loss 是每 `log_every` 步的平均
+
+| 設定 | 預設 | 說明 |
+|---|---|---|
+| `train.plot_every_epochs` | `1` | 每幾個 epoch 重畫一次；`0` 關閉 |
+| `train.plot_dir` | checkpoint 所在資料夾 | 圖和 CSV 寫到哪 |
+
+續跑時若寫進同一個資料夾，會接著原本的 CSV 畫成一條連續曲線。畫圖失敗只會記 warning，不會中斷訓練。
+holdout 是訓練玩家的其他棋，**不能拿來挑 checkpoint**，挑 checkpoint 仍用 `scripts/epoch_sweep.py`。
+
 ## 下一輪訓練的設定檔
 
 ```bash

@@ -809,3 +809,60 @@ def test_encoding_can_return_each_stratified_draw(cfg):
         model, sgfs, raw=True, spec=spec, device=torch.device("cpu"), samples=3
     )
     assert not np.allclose(independent, averaged)
+
+
+def test_training_writes_its_curves_next_to_the_checkpoint(cfg, tmp_path):
+    from gowho.models.curves import CURVES_PNG, HISTORY_CSV
+
+    cfg["train"]["log_every"] = 1
+    path = train_model(cfg)
+    png, csv = path.parent / CURVES_PNG, path.parent / HISTORY_CSV
+    assert png.exists() and png.stat().st_size > 0
+    rows = pd.read_csv(csv)
+    assert set(rows["kind"]) == {"train", "validation"}
+    train = rows[rows["kind"] == "train"]
+    assert list(train["step"]) == [1, 2]
+    assert train["episode"].isna().all()
+    assert (rows.loc[rows["kind"] == "validation", "val_top1"].between(0, 1)).all()
+
+
+def test_curves_can_be_turned_off(cfg):
+    from gowho.models.curves import CURVES_PNG
+
+    cfg["train"]["plot_every_epochs"] = 0
+    path = train_model(cfg)
+    assert not (path.parent / CURVES_PNG).exists()
+
+
+def test_a_failing_plot_does_not_stop_training(cfg, monkeypatch, caplog):
+    from gowho.models import curves
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("no display")
+
+    monkeypatch.setattr(curves, "plot_curves", broken)
+    with caplog.at_level(logging.WARNING, logger="gowho"):
+        path = train_model(cfg)
+    assert path.exists()
+    assert "could not write training curves" in caplog.text
+
+
+def test_episode_loss_is_kept_in_the_history(cfg):
+    from gowho.models.curves import HISTORY_CSV
+
+    cfg["train"]["episode"] = {"players": 2, "support": 1, "query_sizes": [1, 2]}
+    cfg["train"]["val_every_steps"] = 0
+    path = train_model(cfg)
+    rows = pd.read_csv(path.parent / HISTORY_CSV)
+    assert rows.loc[rows["kind"] == "train", "episode"].notna().all()
+
+
+def test_a_resumed_run_continues_the_same_curves(cfg):
+    from gowho.models.curves import HISTORY_CSV
+
+    first = train_model(cfg)
+    cfg["train"]["resume"] = str(first)
+    cfg["train"]["max_steps"] = 1
+    train_model(cfg)
+    train = pd.read_csv(first.parent / HISTORY_CSV).query("kind == 'train'")
+    assert list(train["step"]) == [1, 2, 3]
