@@ -20,12 +20,17 @@
 | 3 | 推論時看完整盤棋（不重複的數段各 32 手） | 否 | 玩家一盤約下 110 手，模型一次只看 32 手；對 1 盤題最有幫助 | 🔧 `encode_sgfs(stratified=True)`、`cache_embeddings.py --stratified` |
 | 4 | 多個 checkpoint 的分數平均 | 否 | 第 13 epoch 後分數持平但錯的題目不同 | 🔧 `score_lab.py --cache a.npz b.npz …` |
 | 5 | 訓練時模擬考試：gallery 對 1～3 盤題目，prototype loss | 是 | 解決訓練和考試不一致 | 🔧 `train.episode`、`configs/episode.yaml` |
-| 6 | 拉近同一玩家的黑棋與白棋向量 | 是 | 白棋題失分最多；候選人只有 10 盤，分色後每邊更少 | 📝 |
+| 6 | 拉近同一玩家的黑棋與白棋向量；模擬考試 loss 改用同色 prototype | 是 | 白棋題失分最多；候選人只有 10 盤，分色後每邊更少 | 🔧 `train.episode.align_weight`、`colour_shrinkage` |
 | 7 | 在新增測試集上重測 HD 加分 | 否 | 每位玩家的讓先比例差異很大 | 🔧 `score_lab.py --sweep hd_weight=…` |
-| 8 | KataGo 每手特徵（policy 機率、排名、目數損失） | 是 | 規則允許；運算量大，先測速度再決定 | 📝 |
+| 8 | KataGo 每手特徵（policy 機率、排名、目數損失） | 是 | 規則允許；運算量大，先測速度再決定 | 🔧 測速 `katago_speed.py` |
 | 9 | 預訓練「預測下一手」 | 是（多一次） | 方向正確，但成本最高 | 📝 |
 | 10 | 題目的幾盤先各自轉成 softmax 機率再平均、每題分數標準化、候選庫向量訓練線性分類器 | 否 | 讓有把握的那盤主導；1 盤和 5 盤題的分數尺度一致 | 🔧 `score_lab.py --pool softmax_mean`、`--znorm`、`--method probe` |
 | 11 | 白棋多抽中盤 | 是 | 白棋的開局是回應對手，較不像本人習慣 | 🔧 `configs/white_midgame.yaml` |
+| 12 | CSLS、k-reciprocal 重排 | 否 | 處理「跟誰都像」的候選人 | 🔧 `score_lab.py --csls-k`、`--krecip-k` |
+| 13 | WCCN／LDA 後端 | 否（要算背景向量） | 壓低同一玩家內部的變化方向 | 🔧 `background_embeddings.py`、`--backend` |
+| 14 | 權重平均（SWA） | 否 | 一個模型的成本拿到接近集成的效果 | 🔧 `average_checkpoints.py` |
+
+實驗台找到的規則用 `predict_official.py --rule2` 原樣提交；`epoch_sweep.py --rule` 用同一套規則挑 epoch。
 
 已經做完的：同色 prototype、gallery hubness 懲罰、每盤抽多次（舊模擬 0.655 → 0.704）；n-gram 只用自己的著手並標執色（疊在前者之上沒有幫助）；
 `landing_point` 投影、提子數通道、讓先 plane（`handicap_ep20`）；依 √盤數抽樣微調（`handicap_sqrt.yaml`，結果待補）。
@@ -110,7 +115,7 @@
 |---|---|---|---|
 | 段位問題 | 軟性版 `apply_rank_prior` 較安全 | 否 | 🔧 硬過濾已接，軟性版未接 |
 | 平均會稀釋最有代表性的幾盤 | `score_pairwise`：題目每盤和候選人每盤一一比，取最像的 top-k | 否 | 📝 函式寫好，未接線 |
-| 🆕 hubness 的其他解法 | 向量**中心化**（減平均向量）+ L2 正規化；**AS-norm**（語者辨識的標準做法），和 CSLS 比較 | 否 | 📝 |
+| 🆕 hubness 的其他解法 | 向量**中心化**（減平均向量）+ L2 正規化；**AS-norm**（語者辨識的標準做法），和 CSLS 比較 | 否 | 🔧 CSLS、k-reciprocal、WCCN 已接 `score_lab.py`；AS-norm 未做 |
 | 🆕 測試時增強（TTA） | 題目做 8 種對稱，各算向量再平均 | 否 | 📝 |
 | 手工棋風統計能補 CNN | 脫先率、線位分布、貼身率、棋局長度：單盤變異只有 8～16% 來自玩家差異；應手位置分布放進 600 選 1 接近亂猜（[analysis.md](analysis.md) 第 6 節） | 否 | ✅ 訊號太弱，不做 |
 

@@ -183,7 +183,19 @@ python scripts/score_lab.py --cache <檔>.npz --shrinkage 1=5,2=10,3=10,5=20 --h
 
 # 多個 checkpoint 集成：同一份評分集的多個快取，分數標準化後平均
 python scripts/score_lab.py --cache ep16.npz ep18.npz ep20.npz
+
+# CSLS、k-reciprocal 重排
+python scripts/score_lab.py --cache <檔>.npz --sweep csls_k=0,5,10,20
+python scripts/score_lab.py --cache <檔>.npz --sweep krecip_k=0,3,5,10
+
+# WCCN／LDA：先用訓練集玩家算背景向量（不是評分集、不是官方候選人）
+python scripts/background_embeddings.py --checkpoint <檔名>.pt --players 300 --games 10 \
+    --out data/interim/v2/cache/background_<名稱>.npz
+python scripts/score_lab.py --cache <檔>.npz --background data/interim/v2/cache/background_<名稱>.npz --backend wccn
+python scripts/score_lab.py --cache <檔>.npz --background <背景>.npz --backend lda --lda-dims 128
 ```
+
+每次執行最後一行會印出 `predict_official.py --rule2 …`：把它原樣貼到提交指令，提交時用的就是實驗台量到的同一套規則。
 
 | 選項 | 預設 | 說明 |
 |---|---|---|
@@ -194,6 +206,11 @@ python scripts/score_lab.py --cache ep16.npz ep18.npz ep20.npz
 | `--znorm` | 關 | 每題的分數先減平均、除標準差 |
 | `--hd-weight`、`--hd-strength` | `0`、`2` | 讓先率先驗 |
 | `--draws` | 全部 | 只用前幾組抽樣，可以掃 `--sweep draws=1,2,3,4` |
+| `--csls-k` | `0`（關） | CSLS：扣掉每位候選人和最像的 k 題的平均相似度 |
+| `--krecip-k`、`--krecip-weight` | `0`（關）、`0.5` | k-reciprocal：候選人在題目前 k 名、題目也在候選人前幾名時加分 |
+| `--backend`、`--background`、`--lda-dims` | `none`、—、`128` | WCCN／LDA 先轉換所有向量；需要 `background_embeddings.py` 的輸出 |
+
+CSLS 和 k-reciprocal 會參考同一份檔案裡的其他題目，所以 Public、Private 一定分開算（`predict_official.py` 本來就分開）。
 
 數字選項都可以寫一個值，或 `1=…,2=…,3=…,5=…` 每種題目盤數各一個。**在 val 上調、最後在 test 上確認一次**：「每種盤數的最佳值」是在同一批題目上挑的，會偏樂觀。
 
@@ -202,6 +219,10 @@ python scripts/score_lab.py --cache ep16.npz ep18.npz ep20.npz
 ```bash
 # 每個 epoch × 評分集 × 查詢盤數的 loss 與準確率 → CSV（預設 v2 big；多個評分集時，其餘必須是最大 gallery 的前綴）
 python scripts/epoch_sweep.py --run runs/<名稱>
+
+# 用提交規則打分（--rule 單獨＝隊友的同色 prototype＋hub；後面可接 score_lab 的參數）
+# 每個 epoch 會印「執色 × 題目盤數」官方分數表，並另存 epoch_sweep_val_colour.csv
+python scripts/epoch_sweep.py --run runs/<名稱> --rule --ply-samples 4 --stratified
 
 # 把 sweep CSV 畫成 loss／Top-1 曲線，可放多個 run 比較（怎麼看見 results.md）
 python scripts/plot_sweep.py runs/<名稱>/epoch_sweep_val.csv --out runs/<名稱>/sweep.png
@@ -214,6 +235,46 @@ python scripts/fusion_sweep.py --checkpoint runs/<名稱>/checkpoints/<檔名>.p
 ```
 
 兩個腳本都有 `--split`、`--batch-size`、`--ply-samples`、`--seed`、`--out`。
+`epoch_sweep.py` 不加 `--rule` 時用平均 prototype 的 cosine（和以前一樣）；loss 欄位永遠用平均 prototype 算，換規則也能互相比較。
+
+## 提交：新增測試集用實驗台的規則
+
+```bash
+python scripts/predict_official.py --checkpoint <檔名>.pt --tests-dir <官方 tests 資料夾> \
+    --ngram-weight 0.2 --hd-prior-weight 0.05 --hungarian \
+    --ngram-weight2 0 --hd-prior-weight2 0 --ply-samples2 4 \
+    --rule2 krecip_k=5 shrinkage=1=5,2=10,3=10,5=20 \
+    --stratified2 --extra-checkpoints2 <另一個 epoch>.pt \
+    --out runs/submissions/submission_rule.csv
+```
+
+| 選項 | 說明 |
+|---|---|
+| `--rule2 …` | 新增測試集改用 `gowho.scoring` 規則打分；只寫 `--rule2` 就是隊友現在的規則（同色 shrinkage 10、hub 0.5），結果和 `--colour-shrinkage2 10 --hub-weight2 0.5` 相同。不能和那兩個選項同時用 |
+| `--stratified2` | 每盤的幾組抽樣手數不重複 |
+| `--extra-checkpoints2` | 多個 checkpoint 的分數標準化後平均 |
+| `--background2` | 規則有 `backend=wccn/lda` 時，每個 checkpoint 一份背景向量（順序相同） |
+
+不加這些選項時輸出和以前逐位元組相同；原測試集完全不受影響。
+
+## 權重平均（SWA）
+
+```bash
+python scripts/average_checkpoints.py runs/handicap_split2/checkpoints/step_00651636.pt \
+    runs/handicap_split2/checkpoints/step_00687838.pt runs/handicap_split2/checkpoints/step_00724040.pt \
+    --out runs/handicap_split2/avg_ep18_20.pt
+```
+
+同一個 run 後段的 checkpoint 權重平均成一個模型，推論成本和單一模型一樣。BatchNorm 統計量也是直接平均（近似），用前先和原本的 checkpoint 比一次。
+
+## KataGo 測速
+
+```bash
+python scripts/katago_speed.py --katago C:/katago/katago.exe --model C:/katago/<網路>.bin.gz --games 20 --plies 32
+```
+
+只跑 policy（`maxVisits=1`），印出每秒幾個局面，並換算訓練集、官方測試、模擬評分集各要幾小時；`--out` 另存每手「實際著手的 policy 機率與排名」。
+KataGo 執行檔（Eigen 是 CPU 版）從 GitHub releases 下載，網路從 katagotraining.org 下載，CPU 上用小網路（b10／b15）快很多。HD ≥ 2 的棋略過。
 
 ## 黑白棋取樣對照
 
@@ -270,6 +331,8 @@ python -m gowho.cli train --config configs/white_midgame.yaml
 | `train.episode.weight` | `1.0` | 模擬考試 loss 的權重 |
 | `train.episode.arcface_weight` | `1.0` | ArcFace loss 的權重（設 0 只用模擬考試 loss） |
 | `train.episode.batches_per_epoch` | 自動 | 預設讓一個 epoch 看過的盤數和一般訓練差不多 |
+| `train.episode.colour_shrinkage` | `null` | 設數字就改用同色 prototype（和提交規則相同），題目每盤只和同色 prototype 比；`null` 是原本不分色 |
+| `train.episode.align_weight` | `0` | 拉近同一玩家黑棋、白棋 prototype 的 loss 權重；可試 `0.1` 搭配 `colour_shrinkage: 10` |
 
 一個 batch 最多 `players × (support + 最大題目盤數)` 盤（預設 32），比一般訓練的 24 盤多；記憶體不夠就調低 `players`。
 
