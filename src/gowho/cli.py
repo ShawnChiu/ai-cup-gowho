@@ -25,6 +25,7 @@ from .localeval import LocalEvalSet, build_local_eval, load_questions
 from .splits import build_splits, load_splits, players_in
 from .utils.config import load_config
 from .utils.logging import get_logger, setup_logging
+from .utils.paths import resolve
 from .utils.seed import seed_everything
 
 
@@ -534,6 +535,86 @@ def apply_run_name(cfg, explicit: set[str]) -> None:
             train[key.split(".", 1)[1]] = value
 
 
+def _ensemble_scores(cfg, tag: str, eval_only: bool):
+    """Every configured member scored on file set ``tag``, mixed; plus the reference ids."""
+    from .ensemble import Backend, combine, load_member
+
+    backend = Backend(**cfg.dotted("ensemble.backend", {}))
+    groups = [
+        g
+        for g in cfg.dotted("ensemble.cnn_groups")
+        if not (eval_only and not g.get("in_eval", True))
+    ]
+    first = dict(np.load(resolve(groups[0]["files"][0].format(set=tag))))
+    qids, cids = first["qids"].astype(str), first["cids"].astype(str)
+
+    def load(path_template: str) -> np.ndarray:
+        path = resolve(path_template.format(set=tag))
+        return load_member(path, qids, cids, backend, layout=first)
+
+    cnn = [(float(g["weight"]), [load(f) for f in g["files"]]) for g in groups]
+    seq = [load(f) for f in cfg.dotted("ensemble.seq_files", [])]
+    scores = combine(cnn, seq, float(cfg.dotted("ensemble.seq_weight", 0.0)))
+    return scores, qids, cids, first["nq"]
+
+
+def cmd_ensemble_eval(cfg) -> None:
+    """Score the configured mix on a mock set: full greedy and one-per-player Sinkhorn."""
+    from .ensemble import official_points, one_per_player_samples, one_per_player_score
+
+    log = get_logger()
+    scores, qids, cids, sizes = _ensemble_scores(cfg, cfg.dotted("ensemble.eval.set"), True)
+    answers = pd.read_csv(cfg.get_path("ensemble.eval.answers")).set_index("question_id")
+    position = {c: i for i, c in enumerate(cids)}
+    truth = np.array([position[p] for p in answers.loc[qids, "player_id"].astype(str)])
+    full = official_points(scores, truth)
+    samples = one_per_player_samples(
+        sizes,
+        truth,
+        n_samples=cfg.dotted("ensemble.eval.n_samples", 40),
+        seed=cfg.dotted("ensemble.eval.seed", 1),
+    )
+    balanced = one_per_player_score(
+        scores, truth, samples, cfg.dotted("ensemble.sinkhorn_temperature", 0.05)
+    )
+    by_size = " ".join(f"{k}:{full[sizes == k].mean():.3f}" for k in (1, 2, 3, 5))
+    log.info(
+        "full greedy %.4f (%s) | one-per-player sinkhorn %.4f over %d samples",
+        full.mean(),
+        by_size,
+        balanced.mean(),
+        len(samples),
+    )
+
+
+def cmd_ensemble_submit(cfg) -> None:
+    """Rank the configured mix on official question sets and write a submission CSV.
+
+    Rows of ``ensemble.submit.base`` that belong to no configured set are kept
+    unchanged (e.g. the first test round's questions).
+    """
+    from .ensemble import sinkhorn_capped
+
+    log = get_logger()
+    sub = pd.read_csv(cfg.get_path("ensemble.submit.base"), dtype=str).set_index("question_id")
+    columns = list(sub.columns)
+    temperature = cfg.dotted("ensemble.sinkhorn_temperature", 0.05)
+    for tag in cfg.dotted("ensemble.submit.sets"):
+        scores, qids, cids, _ = _ensemble_scores(cfg, tag, False)
+        if temperature:
+            scores = sinkhorn_capped(scores, temperature)
+        top = cids[np.argsort(-scores, axis=1)[:, : len(columns)]]
+        changed = int((top[:, 0] != sub.loc[qids, columns[0]].to_numpy()).sum())
+        log.info("%s: %d questions, top-1 changed vs base on %d", tag, len(qids), changed)
+        sub.loc[qids, columns] = top
+    if not (sub.nunique(axis=1) == len(columns)).all():
+        raise SystemExit("a row repeats a candidate")
+    out = cfg.get_path("ensemble.submit.out")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    sub.reset_index().to_csv(out, index=False)
+    log.info("wrote %d rows to %s", len(sub), out)
+
+
 COMMANDS = {
     "build-dataset": cmd_build_dataset,
     "make-splits": cmd_make_splits,
@@ -545,6 +626,8 @@ COMMANDS = {
     "train": cmd_train,
     "moveseq-train": cmd_moveseq_train,
     "moveseq-eval": cmd_moveseq_eval,
+    "ensemble-eval": cmd_ensemble_eval,
+    "ensemble-submit": cmd_ensemble_submit,
 }
 
 TRAIN_COMMANDS = ("train", "moveseq-train")
