@@ -1,0 +1,247 @@
+"""Train the move-sequence model.
+
+The whole training set lives on the GPU as one int16 ``(games, max_moves)``
+matrix (about 0.6 GB for the 870k training games), and every token feature is
+derived there, so there is no DataLoader and no worker memory to budget for.
+Only the exact per-move features stay in host memory (2.2 GB for version 1,
+4.5 GB for version 2) and are gathered per batch.
+
+After every epoch the model is scored two ways, mirroring the CNN's logs:
+
+* ``holdout`` -- Top-1 over held-out games of *training* players (memorisation
+  check; the ArcFace head has no class for anyone else);
+* the mock evaluation set of ``eval.out_dir`` -- unseen players, which is what
+  the competition asks for.
+"""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch import nn
+
+from ..data import GameStore
+from ..localeval import LocalEvalSet
+from ..models.training import lr_factor, split_holdout
+from ..splits import load_splits
+from ..utils.device import resolve_device
+from ..utils.logging import get_logger
+from .evaluation import EvalGames
+from .features import store_features
+from .inference import embed_games, save_checkpoint
+from .model import PAD, MoveSequenceModel, pad_games
+
+MODEL_KEYS = (
+    "dim",
+    "layers",
+    "heads",
+    "ffn",
+    "dropout",
+    "approx_patch",
+    "patch_radius",
+    "exact_features",
+    "token_dropout",
+    "arcface_scale",
+    "arcface_margin",
+    "max_moves",
+)
+
+
+def build_model(cfg, n_players: int) -> MoveSequenceModel:
+    section = cfg.dotted("moveseq", {})
+    unknown = set(section) - set(MODEL_KEYS)
+    if unknown:
+        raise ValueError(f"unknown moveseq settings: {sorted(unknown)}")
+    return MoveSequenceModel(
+        n_players, **{key: section[key] for key in MODEL_KEYS if key in section}
+    )
+
+
+def backend_kwargs(cfg) -> dict:
+    return {
+        "shrinkage": cfg.dotted("eval.shrinkage", 10.0),
+        "hubness_weight": cfg.dotted("eval.hubness_weight", 0.5),
+        "hubness_k": cfg.dotted("eval.hubness_k", 30),
+    }
+
+
+def _feature_cache(cfg, version: int) -> Path | None:
+    """``train.feature_cache`` with the feature version in its name, or None for no cache."""
+    if cfg.dotted("train.feature_cache", None) is None:
+        return None
+    path = cfg.get_path("train.feature_cache")
+    return path.with_name(f"{path.stem}_v{version}.npy")
+
+
+def train_moveseq(cfg) -> Path:
+    log = get_logger()
+    device = resolve_device(cfg.dotted("train.device", "auto"))
+    seed = cfg.dotted("seed", 0)
+    store = GameStore.open(cfg.get_path("data.store_dir"))
+    meta = store.meta
+    splits = load_splits(cfg.get_path("split.path"))
+    train_players = np.sort(splits.loc[splits["split"] == "train", "player_idx"].to_numpy())
+    classes = np.full(store.n_players, -1, dtype=np.int64)
+    classes[train_players] = np.arange(len(train_players))
+    player = meta["player_idx"].to_numpy()
+    rows = np.flatnonzero(classes[player] >= 0)
+    limit = cfg.dotted("train.limit_games", None)
+    if limit:
+        rows = np.sort(np.random.default_rng(seed).choice(rows, min(limit, len(rows)), False))
+    if not len(rows):
+        raise ValueError("train split contains no games")
+    rows, val_rows = split_holdout(rows, cfg.dotted("train.val_games", 2048), seed)
+
+    model = build_model(cfg, len(train_players)).to(device)
+    max_moves, version = model.max_moves, model.exact_features
+    log.info(
+        "move-sequence model: %d parameters, %d games of %d players, %d held out",
+        sum(p.numel() for p in model.parameters()),
+        len(rows),
+        len(train_players),
+        len(val_rows),
+    )
+
+    # ---- training games, on the device -------------------------------------
+    all_moves, offsets = np.asarray(store._moves), store.offsets
+
+    def pack(game_rows: np.ndarray) -> np.ndarray:
+        return pad_games([all_moves[offsets[i] : offsets[i + 1]] for i in game_rows], max_moves)
+
+    is_black = (meta["color"] == "B").to_numpy()
+    if "hd" not in meta.columns:
+        raise SystemExit("the store has no hd column; rebuild it with build-dataset")
+    is_handicap = (meta["hd"] == 1).to_numpy()
+    moves = torch.from_numpy(pack(rows)).to(device)
+    black = torch.from_numpy(is_black[rows]).to(device)
+    handicap = torch.from_numpy(is_handicap[rows]).to(device)
+    target = torch.from_numpy(classes[player[rows]]).to(device)
+    val_moves = pack(val_rows)
+    features = val_features = None
+    if version:
+        started = time.time()
+        used = np.concatenate([rows, val_rows])
+        cached = store_features(store, used, version, max_moves, _feature_cache(cfg, version))
+        # Into host memory: a batch gathers 128 random games, and page faults on a
+        # memmap would stall the GPU.
+        features = torch.from_numpy(np.ascontiguousarray(cached[: len(rows)]))
+        val_features = np.ascontiguousarray(cached[len(rows) :])
+        log.info("exact move features v%d ready in %.0fs", version, time.time() - started)
+
+    # ---- mock evaluation set ------------------------------------------------
+    eval_games = None
+    eval_every = cfg.dotted("train.eval_every_epochs", 1)
+    if eval_every:
+        paths = LocalEvalSet.at(cfg.get_path("eval.out_dir"), cfg.dotted("eval.run_on", "val"))
+        eval_games = EvalGames.load(paths, version, max_moves)
+    embed_kwargs = {
+        "batch_size": cfg.dotted("eval.embedding_batch_size", 256),
+        "amp": cfg.dotted("train.amp", True),
+    }
+
+    def holdout_top1() -> float:
+        if not len(val_rows):
+            return float("nan")
+        embeddings = embed_games(
+            model,
+            val_moves,
+            is_black[val_rows],
+            is_handicap[val_rows],
+            val_features,
+            **embed_kwargs,
+        )
+        with torch.no_grad():
+            predicted = model.logits(torch.from_numpy(embeddings).to(device)).argmax(1)
+        return float((predicted.cpu().numpy() == classes[player[val_rows]]).mean())
+
+    # ---- optimisation -------------------------------------------------------
+    batch_size = cfg.dotted("train.batch_size", 128)
+    epochs = cfg.dotted("train.epochs", 12)
+    steps_per_epoch = len(rows) // batch_size
+    if steps_per_epoch == 0:
+        raise ValueError(f"{len(rows)} games do not fill one batch of {batch_size}")
+    total_steps = steps_per_epoch * epochs
+    optimizer = torch.optim.AdamW(
+        model.parameters(),
+        lr=cfg.dotted("train.learning_rate", 5e-4),
+        weight_decay=cfg.dotted("train.weight_decay", 0.01),
+    )
+    scheduler = torch.optim.lr_scheduler.LambdaLR(
+        optimizer,
+        lambda step: lr_factor(
+            step,
+            warmup=cfg.dotted("train.warmup_steps", 1000),
+            total=total_steps,
+            schedule=cfg.dotted("train.lr_schedule", "cosine"),
+            min_factor=cfg.dotted("train.min_lr_factor", 0.02),
+        ),
+    )
+    use_amp = cfg.dotted("train.amp", True) and device.type == "cuda"
+    use_d4 = cfg.dotted("train.d4", False)
+    grad_clip = cfg.dotted("train.grad_clip", 1.0)
+    log_every = cfg.dotted("train.log_every", 500)
+    checkpoint_every = cfg.dotted("train.checkpoint_every_epochs", None)
+    checkpoint_dir = cfg.get_path("train.checkpoint_dir", "runs/moveseq/checkpoints")
+    criterion = nn.CrossEntropyLoss()
+    generator = torch.Generator(device=device)
+    generator.manual_seed(seed)
+
+    step = 0
+    for epoch in range(1, epochs + 1):
+        model.train()
+        order = torch.randperm(len(rows), device=device, generator=generator)
+        started = time.time()
+        running = 0.0
+        for i in range(steps_per_epoch):
+            index = order[i * batch_size : (i + 1) * batch_size]
+            batch_moves = moves[index].long()
+            length = int((batch_moves != PAD).sum(1).max())
+            batch_moves = batch_moves[:, :length]
+            batch_features = None
+            if features is not None:
+                batch_features = features[index.cpu()][:, :length].to(device)
+            d4 = torch.randint(8, (len(index),), device=device) if use_d4 else None
+            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
+                embeddings = model.encode(
+                    batch_moves, black[index], handicap[index], batch_features, d4
+                )
+            loss = criterion(model.logits(embeddings, target[index]), target[index])
+            optimizer.zero_grad(set_to_none=True)
+            loss.backward()
+            if grad_clip:
+                nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+            optimizer.step()
+            scheduler.step()
+            step += 1
+            running = loss.item() if i == 0 else 0.98 * running + 0.02 * loss.item()
+            if log_every and step % log_every == 0:
+                log.info(
+                    "epoch %d step %d/%d loss %.3f lr %.2e %.1f it/s",
+                    epoch,
+                    i + 1,
+                    steps_per_epoch,
+                    running,
+                    scheduler.get_last_lr()[0],
+                    (i + 1) / (time.time() - started),
+                )
+        line = f"epoch {epoch} done in {time.time() - started:.0f}s: loss {running:.3f}"
+        line += f", holdout top1 {holdout_top1():.4f}"
+        if eval_games is not None and (epoch % eval_every == 0 or epoch == epochs):
+            result = eval_games.result(
+                eval_games.scores(model, embed=embed_kwargs, **backend_kwargs(cfg))
+            )
+            by_size = " ".join(
+                f"{row['score']:.3f}" for _, row in sorted(result.by_query_size.items())
+            )
+            line += f", eval score {result.score:.4f} top1 {result.top1:.4f} ({by_size})"
+        log.info(line)
+        if checkpoint_every and epoch % checkpoint_every == 0 and epoch != epochs:
+            save_checkpoint(checkpoint_dir / f"epoch_{epoch:03d}.pt", model, {"epoch": epoch})
+
+    out = cfg.get_path("train.checkpoint", "runs/moveseq/final.pt")
+    save_checkpoint(out, model, {"epoch": epochs, "config": dict(cfg)})
+    log.info("checkpoint written to %s", out)
+    return out

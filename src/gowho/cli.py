@@ -278,6 +278,47 @@ def cmd_train(cfg) -> None:
     train_model(cfg)
 
 
+def cmd_moveseq_train(cfg) -> None:
+    from .moveseq.training import train_moveseq
+
+    train_moveseq(cfg)
+
+
+def cmd_moveseq_eval(cfg) -> None:
+    """Evaluate a move-sequence checkpoint on the mock set; optionally save its scores."""
+    from .moveseq.evaluation import EvalGames
+    from .moveseq.inference import load_checkpoint
+    from .moveseq.training import backend_kwargs
+    from .utils.device import resolve_device
+
+    log = get_logger()
+    split = cfg.dotted("eval.run_on", "val")
+    paths = LocalEvalSet.at(cfg.get_path("eval.out_dir"), split)
+    model = load_checkpoint(
+        cfg.get_path("train.checkpoint"), resolve_device(cfg.dotted("eval.device", "auto"))
+    )
+    games = EvalGames.load(paths, model.exact_features, model.max_moves)
+    scores = games.scores(
+        model,
+        embed={
+            "batch_size": cfg.dotted("eval.embedding_batch_size", 256),
+            "d4_tta": cfg.dotted("eval.d4_tta", False),
+        },
+        **backend_kwargs(cfg),
+    )
+    log.info("move-sequence evaluation [%s split]\n%s", split, games.result(scores))
+    if cfg.dotted("eval.scores_path", None) is not None:
+        out = cfg.get_path("eval.scores_path")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        np.savez(
+            out,
+            scores=scores,
+            question_ids=games.question_ids.astype(str),
+            candidate_ids=games.candidate_ids.astype(str),
+        )
+        log.info("scores written to %s", out)
+
+
 def _handicaps(sgfs, label: str) -> list[int]:
     """The HD tag of every SGF; a record without one is an error, not a guess."""
     from .sgf import parse_handicap
@@ -502,7 +543,11 @@ COMMANDS = {
     "cnn-eval": cmd_cnn_eval,
     "attention-stats": cmd_attention_stats,
     "train": cmd_train,
+    "moveseq-train": cmd_moveseq_train,
+    "moveseq-eval": cmd_moveseq_eval,
 }
+
+TRAIN_COMMANDS = ("train", "moveseq-train")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -523,7 +568,7 @@ def main(argv: list[str] | None = None) -> int:
 
     cfg = load_config(args.config, args.overrides)
     apply_run_name(cfg, {override.partition("=")[0].strip() for override in args.overrides})
-    log_file = cfg.dotted("train.log_file", None) if args.command == "train" else None
+    log_file = cfg.dotted("train.log_file", None) if args.command in TRAIN_COMMANDS else None
     setup_logging(args.log_level, cfg.get_path("train.log_file") if log_file else None)
     seed_everything(cfg.dotted("seed", 0))
 

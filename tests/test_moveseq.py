@@ -1,0 +1,281 @@
+"""Move-sequence model: exact features, symmetry handling and the training path."""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+torch = pytest.importorskip("torch")
+
+from gowho.board import legal_moves, liberty_map, replay  # noqa: E402
+from gowho.data import RANKS, GameStore  # noqa: E402
+from gowho.moveseq.evaluation import GameBatch, prototype_scores  # noqa: E402
+from gowho.moveseq.features import WINDOW, move_features, store_features  # noqa: E402
+from gowho.moveseq.inference import (  # noqa: E402
+    embed_games,
+    encode_sgfs,
+    load_checkpoint,
+    save_checkpoint,
+)
+from gowho.moveseq.model import PAD, MoveSequenceModel, pad_games  # noqa: E402
+from gowho.moveseq.training import train_moveseq  # noqa: E402
+from gowho.sgf import moves_to_sgf  # noqa: E402
+from gowho.utils.config import Config  # noqa: E402
+
+N_GAMES = 6
+N_MOVES = 40
+SMALL = {"dim": 16, "layers": 1, "heads": 4, "ffn": 32, "dropout": 0.0}
+
+
+def _fighting_game(seed: int, n_moves: int = 90) -> np.ndarray:
+    """Random legal play squeezed into a 6x6 corner, so stones get captured."""
+    rng = np.random.default_rng(seed)
+    corner = np.array([r * 19 + c for r in range(6) for c in range(6)])
+    moves: list[int] = []
+    for t in range(n_moves):
+        legal = legal_moves(replay(np.array(moves, dtype=np.uint16)), 1 + t % 2)
+        options = corner[legal[corner]]
+        if not len(options):
+            break
+        moves.append(int(rng.choice(options)))
+    return np.array(moves, dtype=np.uint16)
+
+
+def _spread_game(game: int) -> np.ndarray:
+    """A legal-by-construction game: stones 7 points apart never touch."""
+    return ((np.arange(N_MOVES) * 7 + game) % 361).astype(np.uint16)
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_features_match_an_independent_replay(version):
+    moves = _fighting_game(seed=version)
+    features = move_features([moves], version)[0]
+    half = WINDOW[version] // 2
+    cells = WINDOW[version] ** 2
+    captured_any = False
+    for t, pos in enumerate(moves):
+        pos = int(pos)
+        colour = 1 + t % 2
+        before, after = replay(moves, t), replay(moves, t + 1)
+        word = int(features[t, 0])
+        if version == 1:
+            own_bits, opp_bits = word, word >> cells
+        else:
+            own_bits, opp_bits = word, int(features[t, 1])
+        k = 0
+        for dr in range(-half, half + 1):
+            for dc in range(-half, half + 1):
+                r, c = pos // 19 + dr, pos % 19 + dc
+                stone = before[r * 19 + c] if 0 <= r < 19 and 0 <= c < 19 else 0
+                assert (own_bits >> k) & 1 == (stone == colour), (t, dr, dc)
+                assert (opp_bits >> k) & 1 == (stone == 3 - colour), (t, dr, dc)
+                k += 1
+        captured = int((before == 3 - colour).sum() - (after == 3 - colour).sum())
+        captured_any |= captured > 0
+        assert (word >> 50) & 7 == min(captured, 7)
+        assert (word >> 53) & 15 == min(int(liberty_map(after)[pos]), 15)
+    assert captured_any, "the test game should contain captures"
+    assert not features[len(moves) :].any()
+
+
+def test_version_2_keeps_version_1_scalars():
+    moves = _fighting_game(seed=3)
+    v1, v2 = move_features([moves], 1)[0], move_features([moves], 2)[0]
+    np.testing.assert_array_equal(v1[:, 0] >> 50, v2[:, 0] >> 50)
+
+
+def test_features_truncate_long_games():
+    moves = _spread_game(0)
+    short = move_features([moves], 1, max_moves=10)
+    assert short.shape == (1, 10, 1)
+    np.testing.assert_array_equal(short[0], move_features([moves], 1)[0, :10])
+
+
+@pytest.mark.parametrize("exact", [0, 1, 2])
+def test_forward_and_backward(exact):
+    model = MoveSequenceModel(5, exact_features=exact, **SMALL)
+    games = [_spread_game(0), _spread_game(1)[:25]]
+    moves = torch.from_numpy(pad_games(games, 40)).long()
+    features = torch.from_numpy(move_features(games, exact, 40)) if exact else None
+    black, handicap = torch.tensor([True, False]), torch.tensor([False, True])
+
+    embeddings = model.encode(moves, black, handicap, features)
+    logits = model.logits(embeddings, torch.tensor([1, 2]))
+
+    assert embeddings.shape == (2, 16)
+    assert logits.shape == (2, 5)
+    logits.mean().backward()
+
+
+def test_exact_model_refuses_to_run_without_features():
+    model = MoveSequenceModel(3, exact_features=1, **SMALL)
+    moves = torch.from_numpy(pad_games([_spread_game(0)], 40)).long()
+    with pytest.raises(ValueError, match="exact move features"):
+        model.encode(moves, torch.tensor([True]), torch.tensor([False]))
+
+
+def test_padding_does_not_change_the_embedding():
+    model = MoveSequenceModel(3, exact_features=1, **SMALL).eval()
+    game = _fighting_game(seed=5, n_moves=30)
+    black, handicap = np.array([True]), np.array([False])
+    short = embed_games(model, pad_games([game], 40), black, handicap, move_features([game], 1, 40))
+    long = embed_games(model, pad_games([game], 80), black, handicap, move_features([game], 1, 80))
+    np.testing.assert_allclose(short, long, atol=1e-5)
+
+
+@pytest.mark.parametrize("exact", [1, 2])
+def test_d4_argument_equals_transforming_the_game(exact):
+    """``d4`` must permute the stored windows exactly as a replay of the turned game would."""
+    model = MoveSequenceModel(3, exact_features=exact, **SMALL).eval()
+    game = _fighting_game(seed=7, n_moves=60)
+    moves = torch.from_numpy(pad_games([game], 64)).long()
+    features = torch.from_numpy(move_features([game], exact, 64))
+    black, handicap = torch.tensor([False]), torch.tensor([False])
+    for k in range(8):
+        turned = model.d4_points[k][torch.from_numpy(game.astype(np.int64))].numpy()
+        with torch.no_grad():
+            via_argument = model.encode(moves, black, handicap, features, torch.tensor([k]))
+            via_replay = model.encode(
+                torch.from_numpy(pad_games([turned], 64)).long(),
+                black,
+                handicap,
+                torch.from_numpy(move_features([turned], exact, 64)),
+            )
+        torch.testing.assert_close(via_argument, via_replay, atol=1e-5, rtol=0)
+
+
+def test_checkpoint_round_trip_and_prototype_format(tmp_path):
+    model = MoveSequenceModel(4, exact_features=1, approx_patch=False, **SMALL)
+    save_checkpoint(tmp_path / "new.pt", model)
+    loaded = load_checkpoint(tmp_path / "new.pt", torch.device("cpu"))
+    assert loaded.kwargs == model.kwargs
+
+    # The first prototype stored its settings under other names and the ArcFace
+    # weight at the top level; those checkpoints must stay usable.
+    state = {
+        ("weight" if key == "identity_head.weight" else key): value
+        for key, value in model.state_dict().items()
+    }
+    settings = {"d": 16, "layers": 1, "heads": 4, "ffn": 32, "dropout": 0.0, "patch": 0, "exact": 1}
+    torch.save({"state": state, "n_players": 4, "cfg": settings}, tmp_path / "old.pt")
+    old = load_checkpoint(tmp_path / "old.pt", torch.device("cpu"))
+    sgfs = [moves_to_sgf(_spread_game(g)) for g in range(2)]
+    np.testing.assert_allclose(
+        encode_sgfs(old, sgfs, ["B", "W"]), encode_sgfs(loaded, sgfs, ["B", "W"]), atol=1e-6
+    )
+
+
+def test_encoding_does_not_depend_on_batching():
+    model = MoveSequenceModel(3, exact_features=1, **SMALL).eval()
+    sgfs = [moves_to_sgf(_spread_game(g)[: 20 + 5 * g]) for g in range(3)]
+    colors = ["B", "W", "B"]
+    together = encode_sgfs(model, sgfs, colors, batch_size=2)
+    alone = np.concatenate([encode_sgfs(model, [s], [c]) for s, c in zip(sgfs, colors)])
+    np.testing.assert_allclose(together, alone, atol=1e-5)
+
+
+def test_prototype_scores_pick_the_owner():
+    rng = np.random.default_rng(0)
+    centres = rng.normal(size=(4, 8))
+    owner = np.repeat(np.arange(4), 6)
+    gallery = centres[owner] + 0.05 * rng.normal(size=(24, 8))
+    black = np.tile([True, False], 12)
+    queries = centres[[2, 2, 0]] + 0.05 * rng.normal(size=(3, 8))
+    scores = prototype_scores(
+        gallery,
+        owner,
+        black,
+        queries,
+        np.array([0, 0, 1]),
+        np.array([True, False, True]),
+        4,
+        hubness_k=5,
+    )
+    assert scores.shape == (2, 4)
+    assert scores.argmax(1).tolist() == [2, 0]
+
+
+def test_game_batch_reads_colour_and_handicap():
+    sgfs = [moves_to_sgf(_spread_game(0), handicap=1), moves_to_sgf(_spread_game(1), handicap=0)]
+    batch = GameBatch.from_sgfs(sgfs, ["W", "B"], exact_features=2, max_moves=48)
+    assert batch.moves.shape == (2, 48)
+    assert batch.moves[0, N_MOVES] == PAD
+    assert batch.black.tolist() == [False, True]
+    assert batch.handicap.tolist() == [True, False]
+    assert batch.features.shape == (2, 48, 2)
+
+
+@pytest.fixture
+def cfg(tmp_path):
+    root = tmp_path / "store"
+    root.mkdir()
+    np.concatenate([_spread_game(g) for g in range(N_GAMES)]).tofile(root / "moves.u16")
+    (np.arange(N_GAMES + 1, dtype=np.int64) * N_MOVES).tofile(root / "offsets.i64")
+    pd.DataFrame(
+        {
+            "player_id": [f"p{g % 2}" for g in range(N_GAMES)],
+            "game_id": [f"g{g}" for g in range(N_GAMES)],
+            "rank": ["1D"] * N_GAMES,
+            "color": ["B" if g % 2 == 0 else "W" for g in range(N_GAMES)],
+            "n_moves": [N_MOVES] * N_GAMES,
+            "player_idx": [g % 2 for g in range(N_GAMES)],
+            "rank_idx": [RANKS.index("1D")] * N_GAMES,
+            "hd": [0, 1, 0, 0, 1, 0],
+        }
+    ).to_parquet(root / "meta.parquet", index=False)
+    splits = tmp_path / "splits.csv"
+    pd.DataFrame(
+        {"player_idx": [0, 1], "split": ["train", "train"], "is_candidate": [False, False]}
+    ).to_csv(splits, index=False)
+    return Config(
+        {
+            "seed": 0,
+            "data": {"store_dir": str(root)},
+            "split": {"path": str(splits)},
+            "moveseq": {**SMALL, "exact_features": 1, "max_moves": 48},
+            "train": {
+                "device": "cpu",
+                "epochs": 2,
+                "batch_size": 2,
+                "warmup_steps": 1,
+                "val_games": 1,
+                "log_every": 1,
+                "eval_every_epochs": 0,
+                "d4": True,
+                "feature_cache": str(tmp_path / "features.npy"),
+                "checkpoint_every_epochs": 1,
+                "checkpoint_dir": str(tmp_path / "ckpt"),
+                "checkpoint": str(tmp_path / "ckpt" / "final.pt"),
+            },
+        }
+    )
+
+
+def test_train_writes_a_loadable_checkpoint(cfg, tmp_path):
+    output = train_moveseq(cfg)
+
+    model = load_checkpoint(output, torch.device("cpu"))
+    assert model.identity_head.weight.shape == (2, 16)
+    assert model.max_moves == 48
+    assert (tmp_path / "ckpt" / "epoch_001.pt").exists()
+    assert (tmp_path / "features_v1.npy").exists()
+    embeddings = encode_sgfs(model, [moves_to_sgf(_spread_game(0))], ["B"])
+    assert embeddings.shape == (1, 16)
+    assert np.isfinite(embeddings).all()
+
+
+def test_unknown_model_setting_is_an_error(cfg):
+    cfg["moveseq"]["layer"] = 2
+    with pytest.raises(ValueError, match="unknown moveseq settings"):
+        train_moveseq(cfg)
+
+
+def test_feature_cache_is_rebuilt_for_other_rows(cfg, tmp_path):
+    store = GameStore.open(cfg.get_path("data.store_dir"))
+    cache = tmp_path / "cache.npy"
+    first = np.array(store_features(store, np.array([0, 1, 2]), 1, 48, cache))
+    again = np.array(store_features(store, np.array([0, 1, 2]), 1, 48, cache))
+    other = np.array(store_features(store, np.array([3, 4]), 1, 48, cache))
+
+    np.testing.assert_array_equal(first, again)
+    np.testing.assert_array_equal(first, move_features([_spread_game(g) for g in range(3)], 1, 48))
+    np.testing.assert_array_equal(other, move_features([_spread_game(g) for g in (3, 4)], 1, 48))
