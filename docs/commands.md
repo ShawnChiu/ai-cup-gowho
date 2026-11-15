@@ -134,6 +134,22 @@ python -m gowho.cli moveseq-eval  --config configs/moveseq.yaml --set run.name=<
 | `train.limit_games` | — | 只用隨機抽出的 N 盤（快速檢查用） |
 | `eval.shrinkage`／`hubness_weight`／`hubness_k` | `10`／`0.5`／`30` | 同色原型的收縮量與 hubness 懲罰 |
 
+## Ensemble 與提交檔（純 CPU）
+
+把已存好的 embedding（`G`、`Q`、`owner`…）或分數矩陣（`moveseq-eval` 的 `scores_path`）混成一份排名。
+流程：每個成員走同色原型 + hubness 算分 → CNN 依群組加權平均 → 序列模型平均後以全矩陣 z-score 混入、縮回 CNN 的標準差 → Sinkhorn（每位候選人最多被分到一題）→ Top-5。
+
+```bash
+python -m gowho.cli ensemble-eval   --config configs/ensemble.yaml    # 模擬集：全集 greedy 與 40 組一人一題 + Sinkhorn
+python -m gowho.cli ensemble-submit --config configs/ensemble.yaml --set ensemble.submit.out=runs/submissions/<檔名>.csv
+```
+
+- 檔名裡的 `{set}` 代入題組：`ensemble-eval` 用 `ensemble.eval.set`（預設 `local`），`ensemble-submit` 依序用 `ensemble.submit.sets`（`pub2`、`priv2`）
+- `in_eval: false` 的 CNN 群組（舊切分模型，看過 v2 評分集的玩家）只用在提交檔，模擬集分數不含它
+- 提交檔從 `ensemble.submit.base` 複製，只覆寫設定的題組；第一輪測試題照舊
+- 換成員用 `--set`，例如 `--set "ensemble.seq_files=[runs/seq_proto/emb/seq/seq_e_{set}.npz, runs/moveseq_s1/scores_v2big.npz]"`
+- `configs/ensemble.yaml` 是目前最佳（Public 0.8460）：v2 big val 一人一題 0.7484、全集 greedy 0.7263，提交檔與 `20261115_v2_ens5w50_seqe50_sinkhorn005.csv` 逐格相同
+
 ## 掃描腳本
 
 ```bash
