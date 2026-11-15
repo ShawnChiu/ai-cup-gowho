@@ -9,7 +9,16 @@ averaged into a prototype and ``q`` further games that form the question, with
 to pick its own player's prototype out of the batch.
 
 Games are drawn regardless of colour, so galleries and questions mix black and
-white the way the official files do.
+white the way the official files do. By default the prototype ignores colour;
+with ``colour_shrinkage`` set, it is built the way the submission scores the
+added set (``gowho.matching.colour_prototypes``): a black and a white prototype
+per player, each pulled towards the player's all-game mean, and every question
+game compared with the prototype of its own colour. A large shrinkage tends to
+the colour-blind version.
+
+:func:`colour_alignment_loss` is an optional extra term that pulls a player's
+mean black embedding towards their mean white embedding, so that the few games
+a candidate has of one colour still help with questions of the other.
 """
 
 from __future__ import annotations
@@ -88,14 +97,27 @@ class EpisodeBatchSampler(Sampler[list[int]]):
 
 
 def episode_loss(
-    embeddings: torch.Tensor, players_per_batch: int, support: int, scale: float = 32.0
+    embeddings: torch.Tensor,
+    players_per_batch: int,
+    support: int,
+    scale: float = 32.0,
+    *,
+    is_black: torch.Tensor | None = None,
+    colour_shrinkage: float | None = None,
 ) -> torch.Tensor:
     """Cross-entropy of each player's question against every prototype in the batch.
 
     ``embeddings`` is laid out as :class:`EpisodeBatchSampler` yields it: player
     by player, the first ``support`` games of each player forming the
-    prototype and the rest the question. Both are means of unit vectors,
-    re-normalised, so the logits are ``scale`` times a cosine like ArcFace's.
+    prototype and the rest the question.
+
+    Without ``colour_shrinkage`` the prototype and the question are means of
+    unit vectors, re-normalised, and the logit is ``scale`` times their cosine.
+    With it (``is_black`` then gives each game's colour) every player gets a
+    black and a white prototype, ``(sum_colour + s * mean_all) / (n_colour + s)``
+    re-normalised, and a question's logit for a player is ``scale`` times the
+    mean cosine of its games with that player's same-colour prototype: the
+    submission's rule for the added set.
     """
     total = embeddings.shape[0]
     if total % players_per_batch:
@@ -104,8 +126,51 @@ def episode_loss(
     if per_player <= support:
         raise ValueError(f"{per_player} games per player leave no question after {support}")
     games = F.normalize(embeddings.float(), dim=-1).view(players_per_batch, per_player, -1)
-    prototypes = F.normalize(games[:, :support].mean(dim=1), dim=-1)
-    questions = F.normalize(games[:, support:].mean(dim=1), dim=-1)
-    logits = scale * questions @ prototypes.T
+    gallery, questions = games[:, :support], games[:, support:]
     target = torch.arange(players_per_batch, device=embeddings.device)
-    return F.cross_entropy(logits, target)
+
+    if colour_shrinkage is None:
+        prototypes = F.normalize(gallery.mean(dim=1), dim=-1)
+        question = F.normalize(questions.mean(dim=1), dim=-1)
+        return F.cross_entropy(scale * question @ prototypes.T, target)
+
+    if is_black is None:
+        raise ValueError("colour_shrinkage needs every game's colour (is_black)")
+    black = is_black.view(players_per_batch, per_player).to(games.dtype)
+    gallery_black, question_black = black[:, :support], black[:, support:]
+    mean_all = gallery.mean(dim=1)  # (P, d)
+    protos = []
+    for weight in (gallery_black, 1 - gallery_black):  # black, then white
+        summed = (gallery * weight.unsqueeze(-1)).sum(dim=1)
+        count = weight.sum(dim=1, keepdim=True)
+        protos.append(
+            F.normalize((summed + colour_shrinkage * mean_all) / (count + colour_shrinkage), dim=-1)
+        )
+    # cosine of every question game with every player's black / white prototype
+    to_black = torch.einsum("pqd,cd->pqc", questions, protos[0])
+    to_white = torch.einsum("pqd,cd->pqc", questions, protos[1])
+    same_colour = torch.where(question_black.unsqueeze(-1) > 0.5, to_black, to_white)
+    return F.cross_entropy(scale * same_colour.mean(dim=1), target)
+
+
+def colour_alignment_loss(
+    embeddings: torch.Tensor, players_per_batch: int, is_black: torch.Tensor
+) -> torch.Tensor:
+    """``1 - cos`` between each player's mean black and mean white embedding.
+
+    Uses every game of the episode (gallery and question). Players holding
+    only one colour in the batch are skipped; a batch with none holding both
+    returns zero. The episode or ArcFace loss keeps players apart, so this term
+    only removes the part of the embedding that tracks the seat, not the part
+    that tracks the person.
+    """
+    per_player = embeddings.shape[0] // players_per_batch
+    games = F.normalize(embeddings.float(), dim=-1).view(players_per_batch, per_player, -1)
+    black = is_black.view(players_per_batch, per_player).to(games.dtype).unsqueeze(-1)
+    n_black, n_white = black.sum(dim=1), (1 - black).sum(dim=1)
+    both = ((n_black > 0) & (n_white > 0)).squeeze(-1)
+    if not both.any():
+        return embeddings.new_zeros(())
+    mean_black = F.normalize((games * black).sum(dim=1) / n_black.clamp(min=1), dim=-1)
+    mean_white = F.normalize((games * (1 - black)).sum(dim=1) / n_white.clamp(min=1), dim=-1)
+    return (1 - (mean_black * mean_white).sum(dim=-1))[both].mean()

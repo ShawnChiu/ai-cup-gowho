@@ -18,7 +18,7 @@ from ..utils.device import resolve_device
 from ..utils.logging import get_logger
 from .curves import TrainingHistory
 from .dataset import GameDataset
-from .episodes import EpisodeBatchSampler, episode_loss
+from .episodes import EpisodeBatchSampler, colour_alignment_loss, episode_loss
 from .model import GoWhoModel
 from .spec import FeatureSpec
 
@@ -396,11 +396,18 @@ def train_model(cfg) -> Path:
             seed=seed,
         )
         episode_weight = float(episode.get("weight", 1.0))
+        colour_shrinkage = episode.get("colour_shrinkage", None)
+        colour_shrinkage = None if colour_shrinkage is None else float(colour_shrinkage)
+        align_weight = float(episode.get("align_weight", 0.0))
+        # The "I hold black" plane is constant over the board, so any point of
+        # the first ply tells the game's colour without changing the batch.
+        is_black_channel = played_channel(spec.history_planes) - 1
         episode_scale = float(episode.get("scale", cfg.dotted("model.arcface_scale", 32.0)))
         arcface_weight = float(episode.get("arcface_weight", 1.0))
         log.info(
             "episodes: %d players x (%d gallery + %s question) games, %d of %d players eligible,"
-            " %d batches per epoch, weight=%.2f arcface_weight=%.2f",
+            " %d batches per epoch, weight=%.2f arcface_weight=%.2f colour_shrinkage=%s"
+            " align_weight=%.2f",
             players_per_batch,
             support,
             "/".join(str(q) for q in query_sizes),
@@ -409,6 +416,8 @@ def train_model(cfg) -> Path:
             len(episode_sampler),
             episode_weight,
             arcface_weight,
+            colour_shrinkage,
+            align_weight,
         )
         loader = DataLoader(
             dataset,
@@ -603,14 +612,24 @@ def train_model(cfg) -> Path:
                 if episode_sampler is None:
                     loss = identity_part + rank_weight * rank_part
                 else:
+                    is_black = frames[:, 0, is_black_channel, 0, 0] > 0.5
                     episode_part = episode_loss(
-                        embedding, players_per_batch, support, scale=episode_scale
+                        embedding,
+                        players_per_batch,
+                        support,
+                        scale=episode_scale,
+                        is_black=is_black,
+                        colour_shrinkage=colour_shrinkage,
                     )
                     loss = (
                         arcface_weight * identity_part
                         + rank_weight * rank_part
                         + episode_weight * episode_part
                     )
+                    if align_weight > 0:
+                        loss = loss + align_weight * colour_alignment_loss(
+                            embedding, players_per_batch, is_black
+                        )
             loss.backward()
             if history is not None:
                 # Detached sums stay on the device: no host sync until the log line.

@@ -15,6 +15,13 @@ train:
     query_sizes: [1, 2, 3]
     weight: 1.0
     arcface_weight: 1.0
+    # Score question games against the same-colour prototype, shrunk towards
+    # the all-game mean with this many pseudo-games -- the submission's rule.
+    # null = colour-blind mean prototypes (the original episode loss).
+    colour_shrinkage: null
+    # Weight of a term pulling each player's black and white prototypes
+    # together (1 - cosine); 0 = off. Try 0.1 with colour_shrinkage: 10.
+    align_weight: 0.0
   epochs: 3
   schedule_restart: true
   learning_rate: 0.0001

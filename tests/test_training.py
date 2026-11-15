@@ -866,3 +866,30 @@ def test_a_resumed_run_continues_the_same_curves(cfg):
     train_model(cfg)
     train = pd.read_csv(first.parent / HISTORY_CSV).query("kind == 'train'")
     assert list(train["step"]) == [1, 2, 3]
+
+
+def test_colour_episode_and_alignment_terms_train(cfg, caplog):
+    cfg["train"]["episode"] = {
+        "players": 2,
+        "support": 1,
+        "query_sizes": [1, 2],
+        "colour_shrinkage": 5.0,
+        "align_weight": 0.1,
+    }
+    cfg["train"]["val_every_steps"] = 0
+    with caplog.at_level(logging.INFO, logger="gowho"):
+        path = train_model(cfg)
+    assert path.exists()
+    assert "colour_shrinkage=5.0" in caplog.text
+
+
+def test_the_is_black_plane_is_where_training_reads_it(cfg):
+    from gowho.features import played_channel
+    from gowho.models.spec import FeatureSpec, game_frames
+
+    spec = FeatureSpec.from_config(cfg)
+    channel = played_channel(spec.history_planes) - 1
+    moves = np.array(_moves(0), dtype=np.int16)
+    black = game_frames(moves, True, spec, np.random.default_rng(0), augment=False)
+    white = game_frames(moves, False, spec, np.random.default_rng(0), augment=False)
+    assert black[:, channel].min() == 1.0 and white[:, channel].max() == 0.0

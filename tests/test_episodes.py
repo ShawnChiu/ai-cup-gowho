@@ -63,3 +63,43 @@ def test_loss_rewards_questions_that_match_their_own_prototype():
 def test_loss_rejects_a_layout_that_leaves_no_question():
     with pytest.raises(ValueError, match="no question"):
         episode_loss(torch.zeros(8, 4), players_per_batch=2, support=4)
+
+
+def test_colour_loss_scores_question_games_against_their_own_colour():
+    rng = np.random.default_rng(0)
+    black_c = torch.from_numpy(rng.normal(size=(3, 16))).float()
+    white_c = torch.from_numpy(rng.normal(size=(3, 16))).float()
+    # 3 players x (4 gallery + 2 question): galleries mostly black, questions
+    # white, so a colour-blind prototype sits on the wrong side.
+    colour = torch.tensor([True, True, True, False, False, False] * 3)
+    centre = torch.where(
+        colour.view(3, 6, 1),
+        black_c.repeat_interleave(6, 0).view(3, 6, 16),
+        white_c.repeat_interleave(6, 0).view(3, 6, 16),
+    )
+    games = (centre + 0.05 * torch.randn(3, 6, 16)).view(18, 16)
+    split = episode_loss(games, 3, 4, is_black=colour, colour_shrinkage=0.0)
+    blind = episode_loss(games, 3, 4)
+    # A player's black and white games point different ways, so matching by
+    # colour is the easier task.
+    assert split < blind
+    huge = episode_loss(games, 3, 4, is_black=colour, colour_shrinkage=1e6)
+    assert torch.isfinite(huge)
+
+
+def test_colour_loss_needs_the_colours():
+    with pytest.raises(ValueError, match="is_black"):
+        episode_loss(torch.randn(8, 4), 2, 2, colour_shrinkage=10.0)
+
+
+def test_alignment_loss_pulls_a_players_two_colours_together():
+    from gowho.models.episodes import colour_alignment_loss
+
+    same = torch.randn(1, 16).repeat(6, 1)
+    colour = torch.tensor([True, False, True, False, True, False])
+    assert colour_alignment_loss(same, 1, colour) == pytest.approx(0.0, abs=1e-6)
+    apart = torch.cat([torch.eye(16)[:1].repeat(3, 1), -torch.eye(16)[:1].repeat(3, 1)])
+    split = torch.tensor([True, True, True, False, False, False])
+    assert colour_alignment_loss(apart, 1, split) == pytest.approx(2.0)
+    # A player seen in one colour only contributes nothing.
+    assert colour_alignment_loss(apart, 1, torch.ones(6, dtype=torch.bool)) == 0
