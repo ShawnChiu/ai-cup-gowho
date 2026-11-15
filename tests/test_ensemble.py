@@ -1,0 +1,139 @@
+"""Mixing members, capped Sinkhorn, one-per-player sampling and the submit command."""
+
+import numpy as np
+import pandas as pd
+import pytest
+
+from gowho.cli import main
+from gowho.ensemble import (
+    Backend,
+    combine,
+    embedding_scores,
+    load_member,
+    official_points,
+    one_per_player_samples,
+    one_per_player_score,
+    sinkhorn_capped,
+)
+
+#: The default hubness k=30 exceeds these toy galleries' other-player games.
+SMALL = Backend(hubness_k=5)
+
+
+def _embedding(rng, n_cand=6, per_cand=4, n_q=5, dim=8):
+    centres = rng.normal(size=(n_cand, dim))
+    owner = np.repeat(np.arange(n_cand), per_cand)
+    truth = rng.permutation(n_cand)[:n_q]
+    qidx = np.repeat(np.arange(n_q), 2)
+    return {
+        "G": centres[owner] + 0.1 * rng.normal(size=(len(owner), dim)),
+        "Q": centres[truth[qidx]] + 0.1 * rng.normal(size=(len(qidx), dim)),
+        "owner": owner,
+        "gblack": np.arange(len(owner)) % 2 == 0,
+        "qblack": np.arange(len(qidx)) % 2 == 0,
+        "qidx": qidx,
+        "cids": np.array([f"p{i}" for i in range(n_cand)]),
+        "qids": np.array([f"q{i}" for i in range(n_q)]),
+        "nq": np.full(n_q, 2),
+    }, truth
+
+
+def test_embedding_scores_find_the_owner():
+    emb, truth = _embedding(np.random.default_rng(0))
+    assert (embedding_scores(emb, SMALL).argmax(axis=1) == truth).all()
+
+
+def test_score_file_is_realigned_by_id(tmp_path):
+    rng = np.random.default_rng(1)
+    scores = rng.normal(size=(5, 6))
+    q_order, c_order = rng.permutation(5), rng.permutation(6)
+    qids = np.array([f"q{i}" for i in range(5)])
+    cids = np.array([f"p{i}" for i in range(6)])
+    path = tmp_path / "s.npz"
+    np.savez(
+        path,
+        scores=scores[np.ix_(q_order, c_order)],
+        question_ids=qids[q_order],
+        candidate_ids=cids[c_order],
+    )
+    np.testing.assert_allclose(load_member(path, qids, cids), scores)
+    with pytest.raises(ValueError):
+        load_member(path, qids[:4], cids)
+
+
+def test_bare_embedding_borrows_the_layout(tmp_path):
+    emb, _ = _embedding(np.random.default_rng(2))
+    path = tmp_path / "bare.npz"
+    np.savez(path, G=emb["G"], Q=emb["Q"])
+    got = load_member(path, emb["qids"], emb["cids"], SMALL, layout=emb)
+    np.testing.assert_allclose(got, embedding_scores(emb, SMALL), rtol=1e-6)
+    with pytest.raises(ValueError):
+        load_member(path, emb["qids"], emb["cids"])
+
+
+def test_combine_keeps_the_cnn_scale():
+    rng = np.random.default_rng(3)
+    a, b, s = (rng.normal(size=(4, 7)) for _ in range(3))
+    np.testing.assert_allclose(combine([(1.0, [a, b])]), (a + b) / 2)
+    np.testing.assert_allclose(combine([(3.0, [a]), (1.0, [b])]), 0.75 * a + 0.25 * b)
+    cnn = (a + b) / 2
+    mixed = combine([(1.0, [a, b])], [s], 0.5)
+    assert mixed.std() == pytest.approx(cnn.std())
+    target = (cnn - cnn.mean()) / cnn.std() + (s - s.mean()) / s.std()
+    assert np.corrcoef(mixed.ravel(), target.ravel())[0, 1] == pytest.approx(1.0)
+
+
+def test_sinkhorn_capped_balances_rows_and_caps_columns():
+    rng = np.random.default_rng(4)
+    scores = rng.normal(size=(5, 8))
+    scores[:, 0] += 3  # every question likes candidate 0
+    plan = np.exp(sinkhorn_capped(scores, 0.1, iters=300))
+    np.testing.assert_allclose(plan.sum(axis=1), 1, atol=1e-2)
+    assert plan.sum(axis=0).max() <= 1 + 1e-6
+    with pytest.raises(ValueError):
+        sinkhorn_capped(scores[:, :5])
+
+
+def test_official_points():
+    scores = np.array([[3.0, 2.0, 1.0, 0.0, -1.0, -2.0]] * 3)
+    np.testing.assert_allclose(official_points(scores, np.array([0, 2, 5])), [1, np.exp(-2), 0])
+
+
+def test_one_per_player_samples_never_repeat_an_answer():
+    rng = np.random.default_rng(5)
+    sizes = np.repeat([1, 2, 3, 5], 30)
+    truth = rng.integers(0, 60, size=len(sizes))
+    samples = one_per_player_samples(sizes, truth, n_samples=3, per_size=5, seed=1)
+    again = one_per_player_samples(sizes, truth, n_samples=3, per_size=5, seed=1)
+    for s, t in zip(samples, again, strict=True):
+        np.testing.assert_array_equal(s, t)
+        assert len(set(truth[s])) == len(s) == 20
+        assert sorted(np.bincount(sizes[s])[[1, 2, 3, 5]]) == [5] * 4
+    perfect = np.eye(60)[truth] * 10
+    assert one_per_player_score(perfect, truth, samples).tolist() == [1.0] * 3
+
+
+def test_ensemble_submit_replaces_only_configured_sets(tmp_path):
+    emb, truth = _embedding(np.random.default_rng(6))
+    np.savez(tmp_path / "cnn_pub.npz", **emb)
+    base = pd.DataFrame(
+        {"question_id": ["old_q"] + list(emb["qids"])}
+        | {f"top_{i}": [f"x{i}"] * 6 for i in range(1, 6)}
+    )
+    base.to_csv(tmp_path / "base.csv", index=False)
+    cfg = tmp_path / "ens.yaml"
+    cfg.write_text(
+        "ensemble:\n"
+        "  backend: {hubness_k: 5}\n"
+        f"  cnn_groups: [{{weight: 1, files: ['{(tmp_path / 'cnn_{set}.npz').as_posix()}']}}]\n"
+        "  sinkhorn_temperature: 0.05\n"
+        "  submit:\n"
+        "    sets: [pub]\n"
+        f"    base: '{(tmp_path / 'base.csv').as_posix()}'\n"
+        f"    out: '{(tmp_path / 'out.csv').as_posix()}'\n",
+        encoding="utf-8",
+    )
+    assert main(["ensemble-submit", "--config", str(cfg)]) == 0
+    out = pd.read_csv(tmp_path / "out.csv")
+    assert out.iloc[0].tolist() == base.iloc[0].tolist()
+    assert out["top_1"].iloc[1:].tolist() == list(emb["cids"][truth])
