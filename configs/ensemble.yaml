@@ -18,7 +18,7 @@ ensemble:
   seq_files:                 # repo 版 moveseq-train 兩個種子，scripts/moveseq_embed.py 產生
     - runs/b7_seq/emb/moveseq_s1_{set}.npz
     - runs/b7_seq/emb/moveseq_s2_{set}.npz
-  seq_weight: 0.5
+  seq_weight: 0.7            # v2 big val 掃 0.4–0.7 選出，test 確認（autopilot B8）
   sinkhorn_temperature: 0.05
   eval:
     set: local
