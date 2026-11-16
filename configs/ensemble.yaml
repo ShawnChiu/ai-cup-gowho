@@ -1,0 +1,31 @@
+# CNN + 序列模型混合、Sinkhorn、提交檔。成員是 embedding 或分數 .npz，{set} 代入題組名稱。
+# ensemble-eval 在模擬集算分（只用 in_eval 不是 false 的 CNN 群組）；ensemble-submit 寫提交檔。
+ensemble:
+  backend: {shrinkage: 10.0, hubness: 0.5, hubness_k: 30}
+  cnn_groups:
+    - weight: 0.5            # split2 三個 epoch
+      files:
+        - runs/seq_proto/emb/emb_{set}.npz
+        - runs/seq_proto/emb/emb_ep16_{set}.npz
+        - runs/seq_proto/emb/emb_ep13_{set}.npz
+    - weight: 0.5            # 舊切分模型：看過 v2 評分集的玩家，模擬集不能評
+      in_eval: false
+      files:
+        - runs/seq_proto/emb/emb_old_hd18_{set}.npz
+        - runs/seq_proto/emb/emb_old_color2_{set}.npz
+        - runs/seq_proto/emb/emb_old_lp_{set}.npz
+        - runs/seq_proto/emb/emb_old_sqrt_{set}.npz
+  seq_files:                 # repo 版 moveseq-train 兩個種子，scripts/moveseq_embed.py 產生
+    - runs/b7_seq/emb/moveseq_s1_{set}.npz
+    - runs/b7_seq/emb/moveseq_s2_{set}.npz
+  seq_weight: 0.7            # v2 big val 掃 0.4–0.7 選出，test 確認（autopilot B8）
+  sinkhorn_temperature: 0.05
+  eval:
+    set: local
+    answers: data/interim/v2/eval_v2_big/val/answers.csv
+    n_samples: 40
+    seed: 1
+  submit:
+    sets: [pub2, priv2]
+    base: runs/submissions/20261115_v2_ens5_sinkhorn005.csv
+    out: runs/submissions/ensemble.csv

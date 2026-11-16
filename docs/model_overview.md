@@ -77,3 +77,35 @@
 `runs/cnn_10ep` 的 epoch 7：g100 big Top-1 94.20%，融合 n-gram 後 96.40%。詳見 [results.md](results.md)。
 
 還沒驗證的設計與改進想法見 [experiments.md](experiments.md)。
+
+## 序列模型
+
+第二個模型（[src/gowho/moveseq](../src/gowho/moveseq/)）不看抽樣的盤面，而是把整盤棋當成一串落子來讀，和上面的 CNN 互補（數字見 [results.md](results.md#序列模型2026-11-15)）。
+
+```text
+一盤棋（最多 320 手，雙方的手都看）
+  │ 每一手一個 token = 下列 embedding 相加
+  │   落點 × 是玩家還是對手下的、第幾手
+  │   相對前一手、前兩手的位移
+  │   玩家執黑或白 × 是否 HD[1]
+  │   落子點周圍 7×7 的近似盤面（GPU 上累加，不處理提子）
+  │   真實盤面特徵（重播含提子）：5×5 視窗、提子數、氣數、棋串大小、打吃數
+  ▼
+320 × 256 維
+  │ Transformer：6 層、8 head、FFN 1024、pre-norm
+  ▼
+  │ 只對「玩家自己下的手」取平均 → LayerNorm
+  ▼
+1 × 256 維 = 這盤棋的棋風向量 ─→ ArcFace 頭（scale 32、margin 0.2）
+```
+
+| 項目 | 序列模型 | CNN |
+|---|---|---|
+| 參數 | 764 萬 | 見上表 |
+| 一盤棋看到的 | 每一手，含順序 | 抽 32 個盤面 |
+| 資料載入 | 整個訓練集放在 GPU（0.6 GB），不用 DataLoader | numba 在 worker 裡算盤面 |
+| 一個 epoch | 15 分鐘 | 92 分鐘 |
+| 訓練 | batch 128、AdamW 5e-4、weight decay 0.01、12 epoch | batch 24、AdamW 3e-4、20 epoch |
+
+真實盤面特徵由 [features.py](../src/gowho/moveseq/features.py) 用 numba 把每盤棋重播一次算出，每手壓成 1～2 個 int64；一百萬盤約 2～4 分鐘，算完存檔重複使用。
+

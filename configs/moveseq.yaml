@@ -1,0 +1,67 @@
+inherits: local_eval.yaml
+
+# Move-sequence Transformer: one token per move, no board CNN (src/gowho/moveseq).
+# 12 epochs take 3 hours on an RTX 3070 Ti and score 0.694 on v2 big.
+moveseq:
+  dim: 256
+  layers: 6
+  heads: 8
+  ffn: 1024
+  dropout: 0.1
+  # (2R+1)^2 board patch rebuilt on the GPU without captures.
+  approx_patch: true
+  patch_radius: 3
+  # Exact per-move features from a replay with captures:
+  #   0 -- none
+  #   1 -- 5x5 window, captures, liberties, group size, ataris
+  #   2 -- 7x7 window plus neighbouring groups' liberties and ko
+  exact_features: 1
+  token_dropout: 0.0
+  arcface_scale: 32.0
+  arcface_margin: 0.2
+  max_moves: 320
+
+train:
+  device: auto
+  epochs: 12
+  batch_size: 128
+  learning_rate: 0.0005
+  weight_decay: 0.01
+  warmup_steps: 1000
+  lr_schedule: cosine
+  min_lr_factor: 0.02
+  grad_clip: 1.0
+  amp: true
+  # Random board symmetry per game. Hurt the CNN; untested here.
+  d4: false
+  # Held-out games of training players, for the per-epoch memorisation check.
+  val_games: 2048
+  log_every: 500
+  # Score eval.out_dir after every N epochs (0 = never).
+  eval_every_epochs: 1
+  # null = only the final checkpoint.
+  checkpoint_every_epochs: null
+  # Exact features are replayed once and memory-mapped here (2.2 GB for v1).
+  feature_cache: data/processed/moveseq_features.npy
+  # Set to an int to train on a random subset of games (smoke runs).
+  limit_games: null
+  log_file: runs/moveseq/train.log
+  checkpoint_dir: runs/moveseq/checkpoints
+  checkpoint: runs/moveseq/final.pt
+
+eval:
+  # The per-epoch score is the main comparison set, not the 400-question default.
+  out_dir: data/interim/v2/eval_v2_big
+  device: auto
+  embedding_batch_size: 256
+  # Same-colour prototypes with shrinkage, minus a gallery hub penalty.
+  shrinkage: 10.0
+  hubness_weight: 0.5
+  hubness_k: 30
+  # 8-way symmetry average; only for a model trained with train.d4.
+  d4_tta: false
+  # Set to an .npz path to save the score matrix for ensembling.
+  scores_path: null
+
+run:
+  name: moveseq

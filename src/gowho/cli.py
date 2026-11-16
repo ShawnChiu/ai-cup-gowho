@@ -25,6 +25,7 @@ from .localeval import LocalEvalSet, build_local_eval, load_questions
 from .splits import build_splits, load_splits, players_in
 from .utils.config import load_config
 from .utils.logging import get_logger, setup_logging
+from .utils.paths import resolve
 from .utils.seed import seed_everything
 
 
@@ -278,6 +279,47 @@ def cmd_train(cfg) -> None:
     train_model(cfg)
 
 
+def cmd_moveseq_train(cfg) -> None:
+    from .moveseq.training import train_moveseq
+
+    train_moveseq(cfg)
+
+
+def cmd_moveseq_eval(cfg) -> None:
+    """Evaluate a move-sequence checkpoint on the mock set; optionally save its scores."""
+    from .moveseq.evaluation import EvalGames
+    from .moveseq.inference import load_checkpoint
+    from .moveseq.training import backend_kwargs
+    from .utils.device import resolve_device
+
+    log = get_logger()
+    split = cfg.dotted("eval.run_on", "val")
+    paths = LocalEvalSet.at(cfg.get_path("eval.out_dir"), split)
+    model = load_checkpoint(
+        cfg.get_path("train.checkpoint"), resolve_device(cfg.dotted("eval.device", "auto"))
+    )
+    games = EvalGames.load(paths, model.exact_features, model.max_moves)
+    scores = games.scores(
+        model,
+        embed={
+            "batch_size": cfg.dotted("eval.embedding_batch_size", 256),
+            "d4_tta": cfg.dotted("eval.d4_tta", False),
+        },
+        **backend_kwargs(cfg),
+    )
+    log.info("move-sequence evaluation [%s split]\n%s", split, games.result(scores))
+    if cfg.dotted("eval.scores_path", None) is not None:
+        out = cfg.get_path("eval.scores_path")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        np.savez(
+            out,
+            scores=scores,
+            question_ids=games.question_ids.astype(str),
+            candidate_ids=games.candidate_ids.astype(str),
+        )
+        log.info("scores written to %s", out)
+
+
 def _handicaps(sgfs, label: str) -> list[int]:
     """The HD tag of every SGF; a record without one is an error, not a guess."""
     from .sgf import parse_handicap
@@ -493,6 +535,86 @@ def apply_run_name(cfg, explicit: set[str]) -> None:
             train[key.split(".", 1)[1]] = value
 
 
+def _ensemble_scores(cfg, tag: str, eval_only: bool):
+    """Every configured member scored on file set ``tag``, mixed; plus the reference ids."""
+    from .ensemble import Backend, combine, load_member
+
+    backend = Backend(**cfg.dotted("ensemble.backend", {}))
+    groups = [
+        g
+        for g in cfg.dotted("ensemble.cnn_groups")
+        if not (eval_only and not g.get("in_eval", True))
+    ]
+    first = dict(np.load(resolve(groups[0]["files"][0].format(set=tag))))
+    qids, cids = first["qids"].astype(str), first["cids"].astype(str)
+
+    def load(path_template: str) -> np.ndarray:
+        path = resolve(path_template.format(set=tag))
+        return load_member(path, qids, cids, backend, layout=first)
+
+    cnn = [(float(g["weight"]), [load(f) for f in g["files"]]) for g in groups]
+    seq = [load(f) for f in cfg.dotted("ensemble.seq_files", [])]
+    scores = combine(cnn, seq, float(cfg.dotted("ensemble.seq_weight", 0.0)))
+    return scores, qids, cids, first["nq"]
+
+
+def cmd_ensemble_eval(cfg) -> None:
+    """Score the configured mix on a mock set: full greedy and one-per-player Sinkhorn."""
+    from .ensemble import official_points, one_per_player_samples, one_per_player_score
+
+    log = get_logger()
+    scores, qids, cids, sizes = _ensemble_scores(cfg, cfg.dotted("ensemble.eval.set"), True)
+    answers = pd.read_csv(cfg.get_path("ensemble.eval.answers")).set_index("question_id")
+    position = {c: i for i, c in enumerate(cids)}
+    truth = np.array([position[p] for p in answers.loc[qids, "player_id"].astype(str)])
+    full = official_points(scores, truth)
+    samples = one_per_player_samples(
+        sizes,
+        truth,
+        n_samples=cfg.dotted("ensemble.eval.n_samples", 40),
+        seed=cfg.dotted("ensemble.eval.seed", 1),
+    )
+    balanced = one_per_player_score(
+        scores, truth, samples, cfg.dotted("ensemble.sinkhorn_temperature", 0.05)
+    )
+    by_size = " ".join(f"{k}:{full[sizes == k].mean():.3f}" for k in (1, 2, 3, 5))
+    log.info(
+        "full greedy %.4f (%s) | one-per-player sinkhorn %.4f over %d samples",
+        full.mean(),
+        by_size,
+        balanced.mean(),
+        len(samples),
+    )
+
+
+def cmd_ensemble_submit(cfg) -> None:
+    """Rank the configured mix on official question sets and write a submission CSV.
+
+    Rows of ``ensemble.submit.base`` that belong to no configured set are kept
+    unchanged (e.g. the first test round's questions).
+    """
+    from .ensemble import sinkhorn_capped
+
+    log = get_logger()
+    sub = pd.read_csv(cfg.get_path("ensemble.submit.base"), dtype=str).set_index("question_id")
+    columns = list(sub.columns)
+    temperature = cfg.dotted("ensemble.sinkhorn_temperature", 0.05)
+    for tag in cfg.dotted("ensemble.submit.sets"):
+        scores, qids, cids, _ = _ensemble_scores(cfg, tag, False)
+        if temperature:
+            scores = sinkhorn_capped(scores, temperature)
+        top = cids[np.argsort(-scores, axis=1)[:, : len(columns)]]
+        changed = int((top[:, 0] != sub.loc[qids, columns[0]].to_numpy()).sum())
+        log.info("%s: %d questions, top-1 changed vs base on %d", tag, len(qids), changed)
+        sub.loc[qids, columns] = top
+    if not (sub.nunique(axis=1) == len(columns)).all():
+        raise SystemExit("a row repeats a candidate")
+    out = cfg.get_path("ensemble.submit.out")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    sub.reset_index().to_csv(out, index=False)
+    log.info("wrote %d rows to %s", len(sub), out)
+
+
 COMMANDS = {
     "build-dataset": cmd_build_dataset,
     "make-splits": cmd_make_splits,
@@ -502,7 +624,13 @@ COMMANDS = {
     "cnn-eval": cmd_cnn_eval,
     "attention-stats": cmd_attention_stats,
     "train": cmd_train,
+    "moveseq-train": cmd_moveseq_train,
+    "moveseq-eval": cmd_moveseq_eval,
+    "ensemble-eval": cmd_ensemble_eval,
+    "ensemble-submit": cmd_ensemble_submit,
 }
+
+TRAIN_COMMANDS = ("train", "moveseq-train")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -523,7 +651,7 @@ def main(argv: list[str] | None = None) -> int:
 
     cfg = load_config(args.config, args.overrides)
     apply_run_name(cfg, {override.partition("=")[0].strip() for override in args.overrides})
-    log_file = cfg.dotted("train.log_file", None) if args.command == "train" else None
+    log_file = cfg.dotted("train.log_file", None) if args.command in TRAIN_COMMANDS else None
     setup_logging(args.log_level, cfg.get_path("train.log_file") if log_file else None)
     seed_everything(cfg.dotted("seed", 0))
 

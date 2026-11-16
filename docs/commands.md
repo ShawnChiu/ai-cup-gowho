@@ -110,6 +110,49 @@ python -m gowho.cli cnn-eval --config configs/baseline_cnn.yaml --set run.name=<
     --set ensemble.ngram_scores_path=runs/ngram.npz --set ensemble.ngram_weight=0.1 --set ensemble.cnn_weight=0.9
 ```
 
+## 序列模型（moveseq）
+
+每一手一個 token 的 Transformer，不經過盤面 CNN，說明見 [model_overview.md](model_overview.md#序列模型)。全部資料放在 GPU 上，不用 DataLoader。
+
+```bash
+python -m gowho.cli moveseq-train --config configs/moveseq.yaml --set run.name=<名稱>                    # 12 epoch，3070 Ti 約 3 小時
+python -m gowho.cli moveseq-train --config configs/moveseq.yaml --set run.name=<名稱> --set train.epochs=5   # 75 分鐘的快速對照
+python -m gowho.cli moveseq-eval  --config configs/moveseq.yaml --set run.name=<名稱>                    # 評估 final.pt（預設 v2 big）
+```
+
+- 第一次訓練會把整個訓練集重播一遍算盤面特徵（約 2～4 分鐘），存到 `data/processed/moveseq_features_v<版本>.npy`，之後直接讀
+- 每個 epoch 結束會在 log 印 holdout Top-1 與評分集分數，不需要另外跑 sweep
+- `moveseq-eval` 加 `--set eval.scores_path=<路徑>.npz` 會存下分數矩陣，供 ensemble 用
+
+| 設定 | 預設 | 說明 |
+|---|---|---|
+| `moveseq.exact_features` | `1` | 真實盤面特徵：`0` 不用、`1` 5×5 視窗 + 提子數／氣數／棋串大小／打吃數、`2` 7×7 視窗再加相鄰棋串的氣數與劫 |
+| `moveseq.approx_patch` | `true` | 在 GPU 上重建、不處理提子的 7×7 近似盤面 |
+| `moveseq.dim`／`layers` | `256`／`6` | 模型寬度與層數 |
+| `train.epochs` | `12` | 學習率曲線照這個長度排，不支援續跑 |
+| `train.d4` | `false` | 每盤隨機旋轉翻轉；評估時配 `eval.d4_tta` |
+| `train.limit_games` | — | 只用隨機抽出的 N 盤（快速檢查用） |
+| `eval.shrinkage`／`hubness_weight`／`hubness_k` | `10`／`0.5`／`30` | 同色原型的收縮量與 hubness 懲罰 |
+
+## Ensemble 與提交檔（純 CPU）
+
+把已存好的 embedding（`G`、`Q`、`owner`…）或分數矩陣（`moveseq-eval` 的 `scores_path`）混成一份排名。
+流程：每個成員走同色原型 + hubness 算分 → CNN 依群組加權平均 → 序列模型平均後以全矩陣 z-score 混入、縮回 CNN 的標準差 → Sinkhorn（每位候選人最多被分到一題）→ Top-5。
+
+```bash
+python -m gowho.cli ensemble-eval   --config configs/ensemble.yaml    # 模擬集：全集 greedy 與 40 組一人一題 + Sinkhorn
+python -m gowho.cli ensemble-submit --config configs/ensemble.yaml --set ensemble.submit.out=runs/submissions/<檔名>.csv
+```
+
+- 檔名裡的 `{set}` 代入題組：`ensemble-eval` 用 `ensemble.eval.set`（預設 `local`），`ensemble-submit` 依序用 `ensemble.submit.sets`（`pub2`、`priv2`）
+- `in_eval: false` 的 CNN 群組（舊切分模型，看過 v2 評分集的玩家）只用在提交檔，模擬集分數不含它
+- 提交檔從 `ensemble.submit.base` 複製，只覆寫設定的題組；第一輪測試題照舊
+- 換成員用 `--set`，含 `{set}` 的路徑要加引號（否則 YAML 當成 dict），例如 `--set "ensemble.seq_files=['runs/seq_proto/emb/seq/seq_e_{set}.npz', runs/moveseq_s1/scores_v2big.npz]"`
+- 序列模型在正式題（`pub2`、`priv2`）與模擬集的 embedding：`python scripts/moveseq_embed.py --checkpoint runs/<run>/final.pt --name <run> --sets local pub2 priv2 --out runs/b7_seq/emb`（embed 設定與 `moveseq-eval` 相同）
+- `configs/ensemble.yaml` 是目前最佳：序列成員為 `moveseq_s1`、`moveseq_s2` 平均、`seq_weight` 0.7，v2 big val 一人一題 0.7697、全集 greedy 0.7533，v2 big test 一人一題 0.7459，提交檔 `20261116_v2_ens5w30_seqs1s2w70_sinkhorn005.csv`（Public 尚未回報）
+- 上一版 `seq_weight` 0.5：val 0.7593、全集 greedy 0.7426，test 0.7375，提交檔 `20261116_v2_ens5w50_seqs1s2w50_sinkhorn005.csv`
+- 前一版（Public 0.8460）是序列成員換成 `runs/seq_proto/emb/seq/seq_e_{set}.npz`：val 0.7484、全集 greedy 0.7263，提交檔與 `20261115_v2_ens5w50_seqe50_sinkhorn005.csv` 逐格相同
+
 ## 掃描腳本
 
 ```bash
