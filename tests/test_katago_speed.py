@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import sys
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -51,3 +52,19 @@ def test_protocol_loop_with_a_fake_engine():
     by_key = {(g, t): (p, r) for g, t, p, r in rows}
     assert by_key[("a", 0)] == (0.5, 0)  # A19 played and favoured
     assert by_key[("a", 1)][1] == 1  # anything else ranks behind A19
+
+
+def test_many_queries_do_not_deadlock_the_pipes():
+    # Replies (~3 KB each) overflow the pipes long before all queries are sent.
+    rng = np.random.default_rng(0)
+    moves = {f"g{i}": rng.integers(0, 361, size=200) for i in range(40)}
+    queries = [katago_speed.build_query(g, m, 0, list(range(len(m)))) for g, m in moves.items()]
+    engine = [sys.executable, str(ROOT / "tests" / "fake_katago.py")]
+    done = {}
+    worker = threading.Thread(
+        target=lambda: done.update(out=katago_speed.run(engine, queries, moves)), daemon=True
+    )
+    worker.start()
+    worker.join(timeout=120)
+    assert "out" in done, "run() hung"
+    assert done["out"][1] == 8000 and len(done["out"][2]) == 8000

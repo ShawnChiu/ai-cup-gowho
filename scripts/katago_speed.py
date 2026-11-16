@@ -29,6 +29,7 @@ import argparse
 import json
 import subprocess
 import tempfile
+import threading
 import time
 from pathlib import Path
 
@@ -109,7 +110,12 @@ def played_move_stats(policy: list[float], move: int) -> tuple[float, int]:
     return float(p), int((probs > p).sum())
 
 
-def run(engine_cmd: list[str], queries: list[dict], moves: dict[str, np.ndarray]) -> tuple:
+def run(
+    engine_cmd: list[str],
+    queries: list[dict],
+    moves: dict[str, np.ndarray],
+    progress: int = 0,
+) -> tuple:
     """Send every query, collect replies; returns (seconds, n_positions, feature rows)."""
     proc = subprocess.Popen(
         engine_cmd,
@@ -128,21 +134,32 @@ def run(engine_cmd: list[str], queries: list[dict], moves: dict[str, np.ndarray]
         proc.stdin.flush()
         _read_reply(proc)
         started = time.perf_counter()
-        for query in queries:
-            proc.stdin.write(json.dumps(query) + "\n")
-        proc.stdin.flush()
-        for _ in range(expected):
+        # Send from a thread: the engine answers while we are still sending, and
+        # writing everything before reading deadlocks once both pipe buffers fill.
+        writer = threading.Thread(target=_send_all, args=(proc, queries), daemon=True)
+        writer.start()
+        for i in range(expected):
             reply = _read_reply(proc)
             turn = int(reply["turnNumber"])
             game_moves = moves[reply["id"]]
             p, rank = played_move_stats(reply["policy"], game_moves[turn])
             rows.append((reply["id"], turn, p, rank))
+            if progress and (i + 1) % progress == 0:
+                rate = (i + 1) / (time.perf_counter() - started)
+                print(f"  {i + 1}/{expected} positions, {rate:.1f}/s", flush=True)
         elapsed = time.perf_counter() - started
+        writer.join()
     finally:
         proc.stdin.close()
         proc.terminate()
         proc.wait(timeout=10)
     return elapsed, expected, rows
+
+
+def _send_all(proc, queries: list[dict]) -> None:
+    for query in queries:
+        proc.stdin.write(json.dumps(query) + "\n")
+    proc.stdin.flush()
 
 
 def _read_reply(proc) -> dict:
@@ -171,6 +188,7 @@ def main() -> int:
     parser.add_argument("--batch", type=int, default=16)
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--out", type=Path, default=None, help="CSV of played-move policy stats")
+    parser.add_argument("--progress", type=int, default=2000, help="print every N replies; 0 = off")
     parser.add_argument(
         "--engine-cmd", nargs="+", default=None, help=argparse.SUPPRESS
     )  # tests swap in a fake engine
@@ -201,7 +219,7 @@ def main() -> int:
             "-model",
             args.model,
         ]
-        elapsed, n_positions, stats = run(cmd, queries, moves)
+        elapsed, n_positions, stats = run(cmd, queries, moves, progress=args.progress)
 
     rate = n_positions / max(elapsed, 1e-9)
     print(
