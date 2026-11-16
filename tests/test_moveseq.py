@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 
 torch = pytest.importorskip("torch")
+nn = torch.nn
 
 from gowho.board import legal_moves, liberty_map, replay  # noqa: E402
 from gowho.data import RANKS, GameStore  # noqa: E402
@@ -17,7 +18,12 @@ from gowho.moveseq.inference import (  # noqa: E402
     save_checkpoint,
 )
 from gowho.moveseq.model import PAD, MoveSequenceModel, pad_games  # noqa: E402
-from gowho.moveseq.training import PlayerBatches, prototype_loss, train_moveseq  # noqa: E402
+from gowho.moveseq.training import (  # noqa: E402
+    PlayerBatches,
+    WeightAverage,
+    prototype_loss,
+    train_moveseq,
+)
 from gowho.sgf import moves_to_sgf  # noqa: E402
 from gowho.utils.config import Config  # noqa: E402
 
@@ -362,3 +368,33 @@ def test_prototype_finetune_starts_from_a_checkpoint(cfg, tmp_path):
     cfg["moveseq"]["dim"] = 32
     with pytest.raises(ValueError, match="was trained with"):
         train_moveseq(cfg)
+
+
+def test_weight_average_follows_the_model():
+    model = nn.Linear(2, 1)
+    with torch.no_grad():
+        model.weight.zero_()
+    average = WeightAverage(model, 0.99)
+    with torch.no_grad():
+        model.weight.fill_(1.0)
+    average.update(model)  # warm-up decay min(0.99, 2 / 11)
+    expected = 1.0 - 2 / 11
+    torch.testing.assert_close(average.model.weight, torch.full((1, 2), expected))
+    assert not average.model.weight.requires_grad
+    assert model.weight.requires_grad
+
+
+def test_weight_average_rejects_a_bad_decay():
+    with pytest.raises(ValueError, match="ema_decay"):
+        WeightAverage(nn.Linear(2, 1), 1.0)
+
+
+def test_train_with_weight_average_saves_the_average(cfg):
+    plain = load_checkpoint(train_moveseq(cfg), torch.device("cpu"))
+    cfg["train"]["ema_decay"] = 0.9
+    averaged = load_checkpoint(train_moveseq(cfg), torch.device("cpu"))
+
+    # Same seed and data: only the saved weights differ, and both still encode.
+    assert not torch.equal(plain.identity_head.weight, averaged.identity_head.weight)
+    embeddings = encode_sgfs(averaged, [moves_to_sgf(_spread_game(0))], ["B"])
+    assert np.isfinite(embeddings).all()

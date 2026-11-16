@@ -12,10 +12,15 @@ After every epoch the model is scored two ways, mirroring the CNN's logs:
   check; the ArcFace head has no class for anyone else);
 * the mock evaluation set of ``eval.out_dir`` -- unseen players, which is what
   the competition asks for.
+
+With ``train.ema_decay`` set, an exponential moving average of the weights is
+kept next to the trained ones; it is what the per-epoch scores measure and what
+the checkpoints hold.
 """
 
 from __future__ import annotations
 
+import copy
 import time
 from pathlib import Path
 
@@ -132,6 +137,31 @@ class PlayerBatches:
         return self.order[np.concatenate(picks)]
 
 
+class WeightAverage:
+    """Exponential moving average of a model's parameters.
+
+    The decay ramps up as ``(1 + n) / (10 + n)`` over the first updates, so the
+    average does not stay anchored to the random initialisation.
+    """
+
+    def __init__(self, model: nn.Module, decay: float):
+        if not 0.0 < decay < 1.0:
+            raise ValueError(f"train.ema_decay must lie in (0, 1), got {decay}")
+        self.decay = decay
+        self.updates = 0
+        self.model = copy.deepcopy(model).eval()
+        for parameter in self.model.parameters():
+            parameter.requires_grad_(False)
+
+    @torch.no_grad()
+    def update(self, model: nn.Module) -> None:
+        self.updates += 1
+        decay = min(self.decay, (1 + self.updates) / (10 + self.updates))
+        torch._foreach_lerp_(list(self.model.parameters()), list(model.parameters()), 1.0 - decay)
+        for mine, theirs in zip(self.model.buffers(), model.buffers()):
+            mine.copy_(theirs)
+
+
 def train_moveseq(cfg) -> Path:
     log = get_logger()
     device = resolve_device(cfg.dotted("train.device", "auto"))
@@ -209,7 +239,7 @@ def train_moveseq(cfg) -> Path:
         "amp": cfg.dotted("train.amp", True),
     }
 
-    def holdout_top1() -> float:
+    def holdout_top1(model: MoveSequenceModel) -> float:
         if not len(val_rows):
             return float("nan")
         embeddings = embed_games(
@@ -279,6 +309,10 @@ def train_moveseq(cfg) -> Path:
     criterion = nn.CrossEntropyLoss()
     generator = torch.Generator(device=device)
     generator.manual_seed(seed)
+    ema_decay = cfg.dotted("train.ema_decay", None)
+    average = None if ema_decay is None else WeightAverage(model, ema_decay)
+    if average is not None:
+        log.info("keeping a weight average with decay %g", ema_decay)
 
     step = 0
     for epoch in range(1, epochs + 1):
@@ -315,6 +349,8 @@ def train_moveseq(cfg) -> Path:
                 nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
             optimizer.step()
             scheduler.step()
+            if average is not None:
+                average.update(model)
             step += 1
             running = loss.item() if i == 0 else 0.98 * running + 0.02 * loss.item()
             if log_every and step % log_every == 0:
@@ -327,11 +363,12 @@ def train_moveseq(cfg) -> Path:
                     scheduler.get_last_lr()[0],
                     (i + 1) / (time.time() - started),
                 )
+        scored = model if average is None else average.model
         line = f"epoch {epoch} done in {time.time() - started:.0f}s: loss {running:.3f}"
-        line += f", holdout top1 {holdout_top1():.4f}"
+        line += f", holdout top1 {holdout_top1(scored):.4f}"
         if eval_games is not None and (epoch % eval_every == 0 or epoch == epochs):
             result = eval_games.result(
-                eval_games.scores(model, embed=embed_kwargs, **backend_kwargs(cfg))
+                eval_games.scores(scored, embed=embed_kwargs, **backend_kwargs(cfg))
             )
             by_size = " ".join(
                 f"{row['score']:.3f}" for _, row in sorted(result.by_query_size.items())
@@ -339,9 +376,10 @@ def train_moveseq(cfg) -> Path:
             line += f", eval score {result.score:.4f} top1 {result.top1:.4f} ({by_size})"
         log.info(line)
         if checkpoint_every and epoch % checkpoint_every == 0 and epoch != epochs:
-            save_checkpoint(checkpoint_dir / f"epoch_{epoch:03d}.pt", model, {"epoch": epoch})
+            save_checkpoint(checkpoint_dir / f"epoch_{epoch:03d}.pt", scored, {"epoch": epoch})
 
     out = cfg.get_path("train.checkpoint", "runs/moveseq/final.pt")
-    save_checkpoint(out, model, {"epoch": epochs, "config": dict(cfg)})
+    final = model if average is None else average.model
+    save_checkpoint(out, final, {"epoch": epochs, "config": dict(cfg)})
     log.info("checkpoint written to %s", out)
     return out
