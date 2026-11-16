@@ -178,3 +178,41 @@ def test_accuracy_by_group_restricts_candidates_and_questions():
     assert set(results) == {"D", "B"}
     assert results["D"].top1 == 1.0
     assert results["B"].top1 == 1.0
+
+
+def test_colour_group_names_the_seats():
+    from gowho.evaluate import colour_group
+
+    assert colour_group(["B"]) == "black"
+    assert colour_group(["W", "W"]) == "white"
+    assert colour_group(["B", "w"]) == "mixed"
+    with pytest.raises(ValueError, match="unexpected colours"):
+        colour_group(["X"])
+
+
+def test_score_table_breaks_the_score_down_by_colour_and_size():
+    from gowho.evaluate import score_table
+
+    candidates = np.array(["a", "b", "c"])
+    scores = np.array(
+        [
+            [3.0, 2.0, 1.0],  # truth a, rank 1
+            [3.0, 2.0, 1.0],  # truth b, rank 2
+            [3.0, 2.0, 1.0],  # truth c, rank 3
+            [1.0, 3.0, 2.0],  # truth b, rank 1
+        ]
+    )
+    truth = np.array(["a", "b", "c", "b"])
+    sizes = np.array([1, 1, 2, 2])
+    groups = np.array(["black", "white", "mixed", "black"])
+    table = score_table(scores, candidates, truth, sizes, groups)
+
+    assert list(table.index) == ["black", "white", "mixed", "all"]
+    assert list(table.columns) == ["1", "2", "all"]
+    assert table.loc["black", "1"] == pytest.approx(1.0)
+    assert table.loc["white", "1"] == pytest.approx(np.exp(-1))
+    assert table.loc["mixed", "2"] == pytest.approx(np.exp(-2))
+    assert np.isnan(table.loc["mixed", "1"])
+    assert table.loc["all", "all"] == pytest.approx((2 + np.exp(-1) + np.exp(-2)) / 4)
+    top1 = score_table(scores, candidates, truth, sizes, groups, metric="top1")
+    assert top1.loc["all", "all"] == pytest.approx(0.5)

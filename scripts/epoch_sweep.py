@@ -28,6 +28,21 @@ after every checkpoint, so an interrupted sweep keeps what it finished.
     python scripts/epoch_sweep.py --run runs/cnn_10ep --eval-dirs data/interim/local_eval \
         data/interim/local_eval_g30 data/interim/local_eval_g10 data/interim/local_eval_g1
 
+Besides the tidy CSV, every epoch logs the official score as a colour x
+query-size table (`gowho.evaluate.score_table`: black / white / mixed
+questions x 1 / 2 / 3 / 5 games) and appends it to `<out>_colour.csv`, because
+on the added set white and one-game questions carry most of the loss and the
+headline hides which cell an epoch moved.
+
+By default the scores are cosines to mean prototypes, which ranks checkpoints
+but is not what is submitted. `--rule` scores with a `gowho.scoring` rule
+instead -- `--rule` alone is the submission's colour/hub rule, and any
+`score_lab.py` tokens can follow (`--rule krecip_k=5`) -- so the score column
+is the one the leaderboard would see. The loss column always comes from the
+mean-prototype cosines, so it stays comparable across rules.
+
+    python scripts/epoch_sweep.py --run runs/handicap_split2 --rule --ply-samples 4
+
 Checkpoints land every `checkpoint_every_steps`, which does not divide evenly
 into an epoch, so each epoch is represented by the nearest saved step -- under 2%
 of an epoch away in this run. The `step` column records what was actually loaded.
@@ -44,9 +59,11 @@ import numpy as np
 import pandas as pd
 import torch
 
-from gowho.evaluate import retrieval_loss, top_k_accuracy
+from gowho.evaluate import colour_group, retrieval_loss, score_table, top_k_accuracy
 from gowho.localeval import LocalEvalSet, load_questions
 from gowho.models.inference import encode_sgfs, group_means, load_checkpoint, normalize
+from gowho.scoring import ScoringInputs, describe_rules, parse_rule_tokens, score_by_size
+from gowho.sgf import parse_handicap
 from gowho.utils.device import resolve_device
 from gowho.utils.logging import get_logger, setup_logging
 
@@ -149,6 +166,42 @@ def load_query(eval_dir: Path, split: str) -> tuple[pd.DataFrame, list[str], lis
     return meta, sgfs, colors, np.array([len(games) for games in question_sgfs])
 
 
+def hd_tags(sgfs: list[str]) -> np.ndarray:
+    values = [parse_handicap(s) for s in sgfs]
+    return np.array([-1 if v is None else v for v in values], dtype=np.int8)
+
+
+def colour_groups(colors: list[str], counts: np.ndarray) -> np.ndarray:
+    """``black``/``white``/``mixed`` per question from the flat per-game colours."""
+    ends = np.cumsum(counts)
+    return np.array([colour_group(colors[e - n : e]) for e, n in zip(ends, counts)])
+
+
+def rule_inputs(
+    gallery: np.ndarray,
+    gallery_colors: np.ndarray,
+    gallery_hd: np.ndarray,
+    size: int,
+    query_games: np.ndarray,
+    colors: list[str],
+    query_hd: np.ndarray,
+    counts: np.ndarray,
+) -> ScoringInputs:
+    """The first ``size`` games of every gallery plus one question set, per game."""
+    n_candidates, _, dim = gallery.shape
+    return ScoringInputs(
+        gallery=gallery[:, :size].reshape(-1, dim),
+        owner=np.repeat(np.arange(n_candidates), size),
+        gallery_black=(gallery_colors[:, :size] == "B").reshape(-1),
+        queries=query_games,
+        question=np.repeat(np.arange(len(counts)), counts),
+        query_black=np.array([c == "B" for c in colors]),
+        n_candidates=n_candidates,
+        gallery_hd=gallery_hd[:, :size].reshape(-1),
+        query_hd=query_hd,
+    )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--run", type=Path, default=Path("runs/cnn_10ep"))
@@ -167,11 +220,20 @@ def main() -> int:
     parser.add_argument(
         "--epochs", type=int, nargs="+", default=None, help="only sweep these epochs"
     )
+    parser.add_argument(
+        "--rule",
+        nargs="*",
+        default=None,
+        metavar="KEY=VALUE",
+        help="score with a gowho.scoring rule (alone = the submission's colour/hub rule)",
+    )
+    parser.add_argument("--stratified", action="store_true", help="stratified ply draws")
     args = parser.parse_args()
 
     setup_logging("INFO")
     log = get_logger()
     out_path = args.out or args.run / f"epoch_sweep_{args.split}.csv"
+    colour_path = out_path.with_name(f"{out_path.stem}_colour.csv")
     device = resolve_device("auto")
 
     galleries = load_galleries(args.eval_dirs, args.split)
@@ -179,6 +241,20 @@ def main() -> int:
 
     gallery_sizes = {eval_dir.name: galleries[eval_dir][3] for eval_dir in args.eval_dirs}
     queries = {eval_dir.name: load_query(eval_dir, args.split) for eval_dir in args.eval_dirs}
+    groups = {name: colour_groups(q[2], q[3]) for name, q in queries.items()}
+    rules = None
+    if args.rule is not None:
+        sizes = sorted({int(s) for q in queries.values() for s in np.unique(q[3])})
+        try:
+            rules = parse_rule_tokens(args.rule, sizes)
+        except ValueError as error:
+            raise SystemExit(str(error)) from error
+        if any(r.backend != "none" for r in rules.values()):
+            raise SystemExit("epoch_sweep has no background embeddings; drop backend=")
+        log.info("scoring rule: %s", describe_rules(rules))
+        gallery_colors_grid = np.array(gallery_colors).reshape(len(ids_full), size_full)
+        gallery_hd_grid = hd_tags(gallery_sgfs).reshape(len(ids_full), size_full)
+        query_hd = {name: hd_tags(q[1]) for name, q in queries.items()}
     checkpoints = pick_checkpoints(args.run)
     if args.epochs:
         checkpoints = [c for c in checkpoints if c[0] in set(args.epochs)]
@@ -190,6 +266,7 @@ def main() -> int:
     )
 
     rows: list[dict] = []
+    colour_rows: list[dict] = []
     for epoch, step, path in checkpoints:
         started = time.time()
         model, spec = load_checkpoint(path, device)
@@ -199,6 +276,7 @@ def main() -> int:
             "batch_size": args.batch_size,
             "samples": args.ply_samples,
             "seed": args.seed,
+            "stratified": args.stratified,
         }
 
         gallery = encode_sgfs(model, gallery_sgfs, colors=gallery_colors, **encode_kwargs)
@@ -209,14 +287,57 @@ def main() -> int:
 
         for name, (meta, sgfs, colors, counts) in queries.items():
             gallery_size = gallery_sizes[name]
-            embeddings = group_means(
-                encode_sgfs(model, sgfs, colors=colors, **encode_kwargs), counts
-            )
-            scores = embeddings @ prototypes[gallery_size].T
+            query_games = encode_sgfs(model, sgfs, colors=colors, **encode_kwargs)
+            embeddings = group_means(query_games, counts)
+            cosines = embeddings @ prototypes[gallery_size].T
             sizes = meta["num_games"].to_numpy()
             truth = meta["truth"].to_numpy()
-            loss = retrieval_loss(scores, ids_full, truth, model.identity_head.scale)
+            loss = retrieval_loss(cosines, ids_full, truth, model.identity_head.scale)
+            scores = cosines
+            if rules is not None:
+                inputs = rule_inputs(
+                    gallery,
+                    gallery_colors_grid,
+                    gallery_hd_grid,
+                    gallery_size,
+                    query_games,
+                    colors,
+                    query_hd[name],
+                    counts,
+                )
+                scores = score_by_size([inputs], counts, rules)
             result = top_k_accuracy(scores, ids_full, truth, query_sizes=sizes, loss=loss)
+            table = score_table(scores, ids_full, truth, sizes, groups[name])
+            log.info(
+                "epoch %d %s official score by colour x query games:\n%s",
+                epoch,
+                name,
+                table.round(4).to_string(na_rep="-"),
+            )
+            counts_table = pd.crosstab(groups[name], sizes)
+            for group, row in table.iterrows():
+                for column, value in row.items():
+                    if np.isnan(value):
+                        continue
+                    if group == "all" and column == "all":
+                        n = len(sizes)
+                    elif group == "all":
+                        n = int((sizes == int(column)).sum())
+                    elif column == "all":
+                        n = int(counts_table.loc[group].sum())
+                    else:
+                        n = int(counts_table.loc[group, int(column)])
+                    colour_rows.append(
+                        {
+                            "epoch": epoch,
+                            "step": step,
+                            "eval_set": name,
+                            "colour": group,
+                            "query_games": column,
+                            "score": value,
+                            "n": n,
+                        }
+                    )
             for query_size, cell in sorted(result.by_query_size.items()):
                 rows.append(
                     {
@@ -235,6 +356,7 @@ def main() -> int:
             log.info("epoch %d %s (gallery %d): %s", epoch, name, gallery_size, result)
 
         pd.DataFrame(rows).to_csv(out_path, index=False)
+        pd.DataFrame(colour_rows).to_csv(colour_path, index=False)
         log.info(
             "epoch %d (step %d) done in %.1f min -> %s",
             epoch,

@@ -45,7 +45,26 @@ python scripts/plot_sweep.py runs/a/sweep.csv runs/b/sweep.csv --labels baseline
 
 ## 目前結果
 
-`cnn_10ep` 是在加入 loss 之前評估的，下圖只有準確率；要補 loss 曲線，用上面的指令重跑一次 sweep。
+### 排行榜（2026-11-14）
+
+| 考卷 | Public 分數 | 設定 |
+|---|---:|---|
+| 原測試集 | 1.0 | `handicap_ep20` 第 18 epoch + n-gram 0.2 + HD 先驗 0.05 + Hungarian |
+| 新增測試集 | 約 0.60～0.64 | 同一個模型 + 同色 prototype（shrinkage 10）+ hubness 0.5 + 每盤抽 4 次 |
+| 總分（兩者平均） | 0.80～0.82 | 新增測試集的分數由總分反推 |
+
+新增測試集在舊切分的 600 人模擬上是 0.655 → 0.704，比實際高。舊模擬的候選人都是重度玩家；之後改看新切分的 v2 big。
+
+### `handicap_ep20` 每個 epoch（舊切分）
+
+- 訓練 loss 到第 20 epoch 還在降（13.7 → 6.7）；holdout 約在第 15 epoch 持平（約 8.65）。
+- 沒看過的候選人（g30／g10／g5 big 的評分集 loss）從第 13 epoch 起持平，到第 20 epoch 都沒有回升：約 0.22／0.56／0.98。
+- 結論：沒有傷害性的過擬合，但也練不上去了。第 18 epoch（`step_00482000.pt`）和第 13 epoch 幾乎一樣。
+- 這些評分集只有黑棋、每題 5 盤，沒有量到新增測試集的形狀。
+
+### `cnn_10ep`（舊切分）
+
+`cnn_10ep` 是在加入 loss 之前評估的，只有準確率。下圖只畫文件記錄過的數字；每個 epoch 的曲線要從訓練機的 `runs/cnn_10ep/` 原始 CSV 重畫，或用上面的指令重跑一次 sweep。
 
 ![評估結果](figures/results_overview.png)
 

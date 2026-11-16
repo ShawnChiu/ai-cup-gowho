@@ -22,6 +22,18 @@ penalty (``gowho.matching``) and more ply draws per game; on the
 tests directory without the ``*2_*`` files (the 20261030 package) predicts the
 original set alone against ``sample_submission_player.csv``.
 
+``--rule2 KEY=VALUE ...`` replaces the added set's CNN scoring with a
+``gowho.scoring.Rule`` -- the same tokens ``scripts/score_lab.py`` prints, so
+what was measured on the mock set is what is submitted. ``--rule2`` alone is
+the current rule (colour prototypes, shrinkage 10, hub penalty 0.5); add e.g.
+``krecip_k=5`` or ``shrinkage=1=5,2=10,3=10,5=20``. With it,
+``--stratified2`` walks each game's plies without repeats,
+``--extra-checkpoints2`` averages the z-normalised scores of more checkpoints
+(e.g. other epochs), and ``backend=wccn`` needs ``--background2`` (one
+``scripts/background_embeddings.py`` file per checkpoint, in the same order).
+CSLS and k-reciprocal look at the other questions of the same file, so Public
+and Private are always scored separately.
+
 The official SGFs carry an ``HD[n]`` tag (``(;SZ[19]HD[0];B[..]...``), which the
 parser accepts. ``--hd-prior-weight`` adds each candidate's smoothed handicap
 rate as a soft bonus after the n-gram fusion, as ``cnn-eval`` does.
@@ -41,6 +53,11 @@ defaults), so a candidate another question clearly owns sinks down the list.
         --ngram-weight2 0 --hd-prior-weight2 0 \
         --ply-samples2 4 --colour-shrinkage2 10 --hub-weight2 0.5 \
         --out runs/submissions/submission.csv
+
+    # the same, with a rule from score_lab and a two-epoch ensemble
+    python scripts/predict_official.py ... --ply-samples2 4 --stratified2 \
+        --rule2 krecip_k=5 --extra-checkpoints2 runs/handicap_split2/checkpoints/step_00651636.pt \
+        --out runs/submissions/submission_rule.csv
 """
 
 from __future__ import annotations
@@ -58,6 +75,7 @@ from gowho.localeval import load_questions
 from gowho.matching import (
     apply_handicap_prior,
     colour_prototypes,
+    fit_backend,
     fuse_scores,
     gallery_hubness,
     handicap_log_likelihood,
@@ -65,6 +83,7 @@ from gowho.matching import (
     sinkhorn,
 )
 from gowho.models.inference import encode_sgfs, group_means, load_checkpoint, normalize
+from gowho.scoring import ScoringInputs, describe_rules, parse_rule_tokens, score_by_size
 from gowho.sgf import parse_handicap
 from gowho.utils.device import resolve_device
 from gowho.utils.logging import get_logger, setup_logging
@@ -116,6 +135,64 @@ def hungarian_top5(scores: np.ndarray) -> np.ndarray:
     return order
 
 
+def rule_scores(
+    models: list,
+    gallery_sgfs: list[list[str]],
+    gallery_colors: list[list[str]],
+    question_sgfs: list[list[str]],
+    question_colors: list[list[str]],
+    rule_tokens: list[str],
+    backgrounds: list[Path] | None,
+    log,
+    **encode_kwargs,
+) -> np.ndarray:
+    """Scores under a ``gowho.scoring`` rule, averaged over ``models`` (a checkpoint ensemble)."""
+    counts = np.array([len(games) for games in question_sgfs])
+    rules = parse_rule_tokens(rule_tokens, sorted(int(s) for s in np.unique(counts)))
+    log.info("  rule: %s over %d checkpoint(s)", describe_rules(rules), len(models))
+    wants_backend = {r.backend for r in rules.values()} - {"none"}
+    if len(wants_backend) > 1:
+        raise SystemExit("one backend kind per run, please")
+    if wants_backend and (not backgrounds or len(backgrounds) != len(models)):
+        raise SystemExit(
+            f"backend={wants_backend.pop()} needs one --background2 file per checkpoint"
+        )
+
+    gallery_flat = [s for games in gallery_sgfs for s in games]
+    gallery_col = [c for games in gallery_colors for c in games]
+    query_flat = [s for games in question_sgfs for s in games]
+    query_col = [c for games in question_colors for c in games]
+    common = {
+        "owner": np.repeat(np.arange(len(gallery_sgfs)), [len(g) for g in gallery_sgfs]),
+        "gallery_black": np.array([c == "B" for c in gallery_col]),
+        "question": np.repeat(np.arange(len(counts)), counts),
+        "query_black": np.array([c == "B" for c in query_col]),
+        "n_candidates": len(gallery_sgfs),
+        "gallery_hd": np.array(handicaps(gallery_flat, "candidates")),
+        "query_hd": np.array(handicaps(query_flat, "questions")),
+    }
+    inputs, backends = [], []
+    for i, (model, spec) in enumerate(models):
+        kwargs = {"spec": spec, **encode_kwargs}
+        inputs.append(
+            ScoringInputs(
+                gallery=encode_sgfs(model, gallery_flat, colors=gallery_col, **kwargs),
+                queries=encode_sgfs(model, query_flat, colors=query_col, **kwargs),
+                **common,
+            )
+        )
+        if wants_backend:
+            data = np.load(backgrounds[i])
+            kind = next(iter(wants_backend))
+            dims = int(next(iter(rules.values())).lda_dims)
+            backends.append(
+                fit_backend(
+                    data["embeddings"].astype(np.float32), data["owner"], kind=kind, dims=dims
+                )
+            )
+    return score_by_size(inputs, counts, rules, backends or None)
+
+
 def predict_set(
     model,
     spec,
@@ -133,6 +210,10 @@ def predict_set(
     colour_shrinkage: float | None,
     hub_k: int,
     hub_weight: float,
+    rule_tokens: list[str] | None = None,
+    extra_models: list | None = None,
+    backgrounds: list[Path] | None = None,
+    stratified: bool = False,
 ):
     candidates = pd.read_csv(candidates_csv)
     galleries = list(candidates.groupby("player_id", sort=True))
@@ -158,35 +239,52 @@ def predict_set(
         "samples": ply_samples,
         "seed": args.seed,
     }
-    flat = [s for games in gallery_sgfs for s in games]
-    flat_colors = [c for games in gallery_colors for c in games]
-    gallery = encode_sgfs(model, flat, colors=flat_colors, **kwargs)
-    flat = [s for games in question_sgfs for s in games]
-    flat_colors = [c for games in question_colors for c in games]
-    if colour_shrinkage is None:
-        prototypes = group_means(gallery, [len(g) for g in gallery_sgfs])
-        queries = group_means(
-            normalize(encode_sgfs(model, flat, colors=flat_colors, raw=True, **kwargs)), counts
+    if rule_tokens is not None:
+        scores = cnn = rule_scores(
+            [(model, spec)] + list(extra_models or []),
+            gallery_sgfs,
+            gallery_colors,
+            question_sgfs,
+            question_colors,
+            rule_tokens,
+            backgrounds,
+            log,
+            device=device,
+            batch_size=args.batch_size,
+            samples=ply_samples,
+            seed=args.seed,
+            stratified=stratified,
         )
-        scores = cnn = queries @ prototypes.T
     else:
-        owner = np.repeat(np.arange(len(gallery_sgfs)), [len(g) for g in gallery_sgfs])
-        gallery_black = np.array([c == "B" for games in gallery_colors for c in games])
-        protos = colour_prototypes(
-            gallery, owner, gallery_black, len(gallery_sgfs), shrinkage=colour_shrinkage
-        )
-        queries = encode_sgfs(model, flat, colors=flat_colors, **kwargs)
-        scores = score_colour_prototypes(
-            queries,
-            np.array([c == "B" for c in flat_colors]),
-            protos,
-            np.repeat(np.arange(len(counts)), counts),
-        )
-        if hub_weight > 0:
-            scores = scores - hub_weight * gallery_hubness(
-                gallery, owner, gallery_black, protos, k=hub_k
+        flat = [s for games in gallery_sgfs for s in games]
+        flat_colors = [c for games in gallery_colors for c in games]
+        gallery = encode_sgfs(model, flat, colors=flat_colors, **kwargs)
+        flat = [s for games in question_sgfs for s in games]
+        flat_colors = [c for games in question_colors for c in games]
+        if colour_shrinkage is None:
+            prototypes = group_means(gallery, [len(g) for g in gallery_sgfs])
+            queries = group_means(
+                normalize(encode_sgfs(model, flat, colors=flat_colors, raw=True, **kwargs)), counts
             )
-        cnn = scores
+            scores = cnn = queries @ prototypes.T
+        else:
+            owner = np.repeat(np.arange(len(gallery_sgfs)), [len(g) for g in gallery_sgfs])
+            gallery_black = np.array([c == "B" for games in gallery_colors for c in games])
+            protos = colour_prototypes(
+                gallery, owner, gallery_black, len(gallery_sgfs), shrinkage=colour_shrinkage
+            )
+            queries = encode_sgfs(model, flat, colors=flat_colors, **kwargs)
+            scores = score_colour_prototypes(
+                queries,
+                np.array([c == "B" for c in flat_colors]),
+                protos,
+                np.repeat(np.arange(len(counts)), counts),
+            )
+            if hub_weight > 0:
+                scores = scores - hub_weight * gallery_hubness(
+                    gallery, owner, gallery_black, protos, k=hub_k
+                )
+            cnn = scores
 
     if ngram_weight > 0:
         matcher = OpeningNgramMatcher(
@@ -275,9 +373,38 @@ def main() -> int:
         "(needs --colour-shrinkage2)",
     )
     parser.add_argument("--hub-k2", type=int, default=30)
+    parser.add_argument(
+        "--rule2",
+        nargs="*",
+        default=None,
+        metavar="KEY=VALUE",
+        help="added set: score with a gowho.scoring rule (score_lab prints the tokens); "
+        "alone = the current colour/hub rule",
+    )
+    parser.add_argument(
+        "--stratified2", action="store_true", help="added set (with --rule2): stratified ply draws"
+    )
+    parser.add_argument(
+        "--extra-checkpoints2",
+        type=Path,
+        nargs="+",
+        default=[],
+        help="added set (with --rule2): more checkpoints whose z-normalised scores are averaged",
+    )
+    parser.add_argument(
+        "--background2",
+        type=Path,
+        nargs="+",
+        default=None,
+        help="added set (with --rule2 backend=...): background_embeddings.py output per checkpoint",
+    )
     args = parser.parse_args()
     if args.hub_weight2 > 0 and args.colour_shrinkage2 is None:
         parser.error("--hub-weight2 needs --colour-shrinkage2")
+    if args.rule2 is None and (args.stratified2 or args.extra_checkpoints2 or args.background2):
+        parser.error("--stratified2/--extra-checkpoints2/--background2 need --rule2")
+    if args.rule2 is not None and (args.colour_shrinkage2 is not None or args.hub_weight2 > 0):
+        parser.error("--rule2 replaces --colour-shrinkage2/--hub-weight2; put them in the rule")
 
     setup_logging("INFO")
     log = get_logger()
@@ -285,6 +412,7 @@ def main() -> int:
     device = resolve_device("auto")
     model, spec = load_checkpoint(args.checkpoint, device)
     log.info("checkpoint %s, spec %s", args.checkpoint, spec)
+    extra_models = [load_checkpoint(path, device) for path in args.extra_checkpoints2]
 
     has_added = (args.tests_dir / SETS["pub2"][0]).exists()
     sample_name = "sample_submission_player_v2.csv" if has_added else "sample_submission_player.csv"
@@ -309,6 +437,13 @@ def main() -> int:
             "hub_k": args.hub_k2,
             "hub_weight": args.hub_weight2 if added else 0.0,
         }
+        if added and args.rule2 is not None:
+            settings.update(
+                rule_tokens=args.rule2,
+                extra_models=extra_models,
+                backgrounds=args.background2,
+                stratified=args.stratified2,
+            )
         log.info("[%s] %s", prefix, settings)
         table, cnn, fused = predict_set(
             model,

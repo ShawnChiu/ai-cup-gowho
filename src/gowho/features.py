@@ -351,19 +351,10 @@ def sample_plies(
     remainder a short game leaves over, and the padding resamples the later
     plies. Only a game that never leaves the opening falls back to it.
     """
-    parity = 0 if me_is_black else 1
-    own = np.arange(parity, n_moves, 2, dtype=np.int32)
-    if own.size == 0:
-        raise ValueError("game has no moves for this player")
-
-    split = np.searchsorted(own, opening_moves)
-    early, late = own[:split], own[split:]
-    strict_late = opening_fraction == 0 and late.size > 0
-
-    n_early = min(int(round(k * opening_fraction)), early.size)
-    n_late = min(k - n_early, late.size)
-    if not strict_late:
-        n_early = min(k - n_late, early.size)  # give the remainder back to the opening
+    early, late, n_early, n_late, strict_late = _ply_pools(
+        n_moves, me_is_black, k, opening_moves, opening_fraction
+    )
+    own = np.concatenate([early, late])
 
     picks = [
         rng.choice(early, size=n_early, replace=False),
@@ -378,6 +369,73 @@ def sample_plies(
 
     chosen.sort()
     return chosen.astype(np.int32)
+
+
+def _ply_pools(
+    n_moves: int, me_is_black: bool, k: int, opening_moves: int, opening_fraction: float
+) -> tuple[np.ndarray, np.ndarray, int, int, bool]:
+    """This player's opening and later plies, and how many of each a draw takes."""
+    parity = 0 if me_is_black else 1
+    own = np.arange(parity, n_moves, 2, dtype=np.int32)
+    if own.size == 0:
+        raise ValueError("game has no moves for this player")
+
+    split = np.searchsorted(own, opening_moves)
+    early, late = own[:split], own[split:]
+    strict_late = opening_fraction == 0 and late.size > 0
+
+    n_early = min(int(round(k * opening_fraction)), early.size)
+    n_late = min(k - n_early, late.size)
+    if not strict_late:
+        n_early = min(k - n_late, early.size)  # give the remainder back to the opening
+    return early, late, n_early, n_late, strict_late
+
+
+def stratified_ply_draws(
+    n_moves: int,
+    me_is_black: bool,
+    k: int,
+    rng: np.random.Generator,
+    *,
+    draws: int,
+    opening_moves: int = 60,
+    opening_fraction: float = 0.5,
+) -> list[np.ndarray]:
+    """``draws`` ply sets like :func:`sample_plies`, together covering the game.
+
+    Each draw has the same opening/later split as :func:`sample_plies`, so the
+    model sees the mix it was trained on, but the draws walk through one
+    shuffle of each pool instead of sampling independently: no ply repeats
+    until every ply of that pool has been used. A player makes ~30 moves in
+    the first 60 plies and ~80 after, so with ``k=32`` about five draws cover
+    the whole game, where five independent draws would leave roughly a fifth
+    of the later plies unseen.
+    """
+    if draws < 1:
+        raise ValueError(f"draws must be at least 1, got {draws}")
+    early, late, n_early, n_late, strict_late = _ply_pools(
+        n_moves, me_is_black, k, opening_moves, opening_fraction
+    )
+    early_order = rng.permutation(early)
+    late_order = rng.permutation(late)
+    pad_pool = late if strict_late else np.concatenate([early, late])
+    out = []
+    for draw in range(draws):
+        parts = []
+        if n_early:
+            parts.append(
+                np.take(early_order, np.arange(draw * n_early, (draw + 1) * n_early), mode="wrap")
+            )
+        if n_late:
+            parts.append(
+                np.take(late_order, np.arange(draw * n_late, (draw + 1) * n_late), mode="wrap")
+            )
+        chosen = np.concatenate(parts) if parts else np.empty(0, dtype=np.int32)
+        if chosen.size < k:  # very short game: pad by resampling, as sample_plies does
+            chosen = np.concatenate([chosen, rng.choice(pad_pool, size=k - chosen.size)])
+        chosen.sort()
+        out.append(chosen.astype(np.int32))
+    return out
 
 
 def opening_features(moves: np.ndarray, n_opening: int = 20) -> np.ndarray:

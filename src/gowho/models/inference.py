@@ -9,7 +9,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from ..features import sample_plies
+from ..features import sample_plies, stratified_ply_draws
 from ..sgf import parse_handicap, parse_moves
 from .model import GoWhoModel
 from .spec import FeatureSpec, game_frames
@@ -87,6 +87,8 @@ def encode_sgfs(
     d4_tta: bool = False,
     progress: Callable[[int], None] | None = None,
     raw: bool = False,
+    stratified: bool = False,
+    return_draws: bool = False,
 ) -> np.ndarray:
     """Encode games and return one embedding per game, L2-normalized unless ``raw``.
 
@@ -106,6 +108,13 @@ def encode_sgfs(
     draws). That is what the rank head was trained on: it is a plain linear
     layer over the LayerNorm output, whose norm is about sqrt(embedding_dim), so
     feeding it unit vectors shrinks every logit but the bias.
+
+    ``stratified=True`` makes the ``samples`` draws of a game walk through its
+    plies without repeats (:func:`gowho.features.stratified_ply_draws`), so
+    around five draws cover the whole game; independent draws keep re-picking
+    some plies and miss others. ``return_draws=True`` returns one vector per
+    draw, ``(n_games, samples, dim)``, each normalised unless ``raw``, so a
+    caller can compare 1..``samples`` draws without encoding again.
 
     ``d4_tta`` is refused unless the checkpoint trained with ``random_d4``.
     The eight views are the game's whole D4 orbit whatever frame they start
@@ -159,15 +168,28 @@ def encode_sgfs(
             me_is_black = True if colors is None else _is_black(colors[i])
             rng = np.random.default_rng(_game_seed(sgf, seed))
             transforms = range(8) if d4_tta else (None,)
-            for _ in range(samples):
-                plies = sample_plies(
+            if stratified:
+                draws = stratified_ply_draws(
                     len(moves),
                     me_is_black,
                     spec.k_plies,
                     rng,
+                    draws=samples,
                     opening_moves=spec.opening_moves_for(me_is_black),
                     opening_fraction=spec.opening_fraction_for(me_is_black),
                 )
+            for draw in range(samples):
+                if stratified:
+                    plies = draws[draw]
+                else:
+                    plies = sample_plies(
+                        len(moves),
+                        me_is_black,
+                        spec.k_plies,
+                        rng,
+                        opening_moves=spec.opening_moves_for(me_is_black),
+                        opening_fraction=spec.opening_fraction_for(me_is_black),
+                    )
                 for transform in transforms:
                     result = game_frames(
                         moves,
@@ -199,9 +221,19 @@ def encode_sgfs(
         model.train(was_training)
 
     if not outputs:
-        return np.zeros((0, model.encoder.embedding_dim), dtype=np.float32)
+        shape = (
+            (0, samples, model.encoder.embedding_dim)
+            if return_draws
+            else (0, model.encoder.embedding_dim)
+        )
+        return np.zeros(shape, dtype=np.float32)
 
     embeddings = np.concatenate(outputs, axis=0)
+    if return_draws:
+        per_draw = embeddings.reshape(len(sgfs), samples, 8 if d4_tta else 1, -1).mean(axis=2)
+        if raw:
+            return per_draw
+        return per_draw / np.linalg.norm(per_draw, axis=-1, keepdims=True).clip(min=1e-12)
     draws_per_game = samples * (8 if d4_tta else 1)
     if draws_per_game > 1:
         embeddings = embeddings.reshape(len(sgfs), draws_per_game, -1).mean(axis=1)

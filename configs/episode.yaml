@@ -1,0 +1,32 @@
+inherits: handicap.yaml
+
+# Fine-tune with test-shaped batches (gowho.models.episodes): each batch holds
+# `players` training players, each with `support` gallery games and a 1-3 game
+# question, and the question must pick its own player's prototype. ArcFace
+# keeps training alongside. Start from the best handicap_split2 epoch:
+#   --set train.resume=runs/handicap_split2/checkpoints/step_XXXXXXXX.pt
+# 4 x (5 + up to 3) = up to 32 games per batch, against 24 for plain training;
+# lower players if memory runs out.
+train:
+  max_handicap: 1
+  episode:
+    players: 4
+    support: 5
+    query_sizes: [1, 2, 3]
+    weight: 1.0
+    arcface_weight: 1.0
+    # Score question games against the same-colour prototype, shrunk towards
+    # the all-game mean with this many pseudo-games -- the submission's rule.
+    # null = colour-blind mean prototypes (the original episode loss).
+    colour_shrinkage: null
+    # Weight of a term pulling each player's black and white prototypes
+    # together (1 - cosine); 0 = off. Try 0.1 with colour_shrinkage: 10.
+    align_weight: 0.0
+  epochs: 3
+  schedule_restart: true
+  learning_rate: 0.0001
+  warmup_steps: 500
+  num_workers: 3
+
+run:
+  name: episode

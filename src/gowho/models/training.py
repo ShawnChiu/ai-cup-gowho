@@ -16,7 +16,9 @@ from ..features import num_channels, played_channel
 from ..splits import load_splits
 from ..utils.device import resolve_device
 from ..utils.logging import get_logger
+from .curves import TrainingHistory
 from .dataset import GameDataset
+from .episodes import EpisodeBatchSampler, colour_alignment_loss, episode_loss
 from .model import GoWhoModel
 from .spec import FeatureSpec
 
@@ -335,6 +337,16 @@ def train_model(cfg) -> Path:
         keep = keep & (store.meta["color"] == "B").to_numpy()
     elif colors != "both":
         raise ValueError(f"train.colors must be 'both' or 'black', got {colors!r}")
+    # HD[2+] records carry no setup stones and their B/W labels are swapped, so
+    # the "player's" plies are the opponent's (docs/analysis.md section 3); no
+    # official test game is past HD[1].
+    max_handicap = cfg.dotted("train.max_handicap", None)
+    if max_handicap is not None:
+        if "hd" not in store.meta.columns:
+            raise ValueError("train.max_handicap needs the store's hd column; rebuild the store")
+        even = (store.meta["hd"] <= max_handicap).to_numpy()
+        log.info("train.max_handicap=%d drops %d games", max_handicap, int((keep & ~even).sum()))
+        keep = keep & even
     rows = np.flatnonzero(keep)
     if not len(rows):
         raise ValueError("train split contains no games")
@@ -366,19 +378,68 @@ def train_model(cfg) -> Path:
             replacement=True,
             generator=shuffle_generator,
         )
-    loader = DataLoader(
-        dataset,
-        batch_size=batch_size,
-        shuffle=sampler is None,
-        sampler=sampler,
-        generator=shuffle_generator if sampler is None else None,
-        num_workers=cfg.dotted("train.num_workers", 0),
-        pin_memory=device.type == "cuda",
-        drop_last=False,
-        # Not persistent on purpose: set_epoch below relies on workers being
-        # respawned each epoch to pick up the new sampling seed.
-        persistent_workers=False,
-    )
+    episode = cfg.dotted("train.episode", None) or None
+    episode_sampler = None
+    if episode:
+        if weights is not None:
+            raise ValueError("train.episode picks its own players; leave train.sampling at 'game'")
+        players_per_batch = int(episode["players"])
+        support = int(episode["support"])
+        query_sizes = tuple(episode.get("query_sizes", [1, 2, 3]))
+        games_per_batch = players_per_batch * (support + float(np.mean(query_sizes)))
+        episode_sampler = EpisodeBatchSampler(
+            store.meta["player_idx"].to_numpy()[rows],
+            players_per_batch=players_per_batch,
+            support=support,
+            query_sizes=query_sizes,
+            n_batches=int(episode.get("batches_per_epoch") or len(rows) // games_per_batch),
+            seed=seed,
+        )
+        episode_weight = float(episode.get("weight", 1.0))
+        colour_shrinkage = episode.get("colour_shrinkage", None)
+        colour_shrinkage = None if colour_shrinkage is None else float(colour_shrinkage)
+        align_weight = float(episode.get("align_weight", 0.0))
+        # The "I hold black" plane is constant over the board, so any point of
+        # the first ply tells the game's colour without changing the batch.
+        is_black_channel = played_channel(spec.history_planes) - 1
+        episode_scale = float(episode.get("scale", cfg.dotted("model.arcface_scale", 32.0)))
+        arcface_weight = float(episode.get("arcface_weight", 1.0))
+        log.info(
+            "episodes: %d players x (%d gallery + %s question) games, %d of %d players eligible,"
+            " %d batches per epoch, weight=%.2f arcface_weight=%.2f colour_shrinkage=%s"
+            " align_weight=%.2f",
+            players_per_batch,
+            support,
+            "/".join(str(q) for q in query_sizes),
+            len(episode_sampler.eligible),
+            len(train_player_indices),
+            len(episode_sampler),
+            episode_weight,
+            arcface_weight,
+            colour_shrinkage,
+            align_weight,
+        )
+        loader = DataLoader(
+            dataset,
+            batch_sampler=episode_sampler,
+            num_workers=cfg.dotted("train.num_workers", 0),
+            pin_memory=device.type == "cuda",
+            persistent_workers=False,
+        )
+    else:
+        loader = DataLoader(
+            dataset,
+            batch_size=batch_size,
+            shuffle=sampler is None,
+            sampler=sampler,
+            generator=shuffle_generator if sampler is None else None,
+            num_workers=cfg.dotted("train.num_workers", 0),
+            pin_memory=device.type == "cuda",
+            drop_last=False,
+            # Not persistent on purpose: set_epoch below relies on workers being
+            # respawned each epoch to pick up the new sampling seed.
+            persistent_workers=False,
+        )
 
     val_loader = None
     if len(val_rows):
@@ -506,6 +567,20 @@ def train_model(cfg) -> Path:
     # GradScaler has nothing to do: its scale would only climb until it
     # overflowed and cost an unscale_ sync every step on the way there.
     amp_enabled = device.type == "cuda" and cfg.dotted("train.amp", True)
+
+    # train_curves.png / train_history.csv next to the final checkpoint, redrawn
+    # every plot_every_epochs epochs and at the end. 0 turns it off.
+    plot_every = cfg.dotted("train.plot_every_epochs", 1) or 0
+    plot_dir = (
+        cfg.get_path("train.plot_dir")
+        if cfg.dotted("train.plot_dir", None)
+        else cfg.get_path("train.checkpoint").parent
+    )
+    plot_title = cfg.dotted("run.name", None) or cfg.get_path("train.checkpoint").stem
+    history = TrainingHistory.resume_from(plot_dir, start_step) if plot_every else None
+    window_loss = window_episode = 0.0
+    window_steps = 0
+
     model.train()
     step = start_step
     # Where a later resume should pick the epoch counter up; the sampling rng is
@@ -517,6 +592,8 @@ def train_model(cfg) -> Path:
         # Keyed on the epoch, like the dataset's ply sampling: reproducible from
         # one run to the next, and a different order every epoch.
         shuffle_generator.manual_seed(seed + epoch)
+        if episode_sampler is not None:
+            episode_sampler.set_epoch(epoch)
         next_epoch = epoch + 1
         for batch in loader:
             frames, move_positions, player_target, rank_target = _unpack_batch(
@@ -529,11 +606,37 @@ def train_model(cfg) -> Path:
                 else nullcontext()
             )
             with autocast_context:
-                _, player_logits, rank_logits = model(frames, player_target, move_positions)
-                loss = identity_loss(player_logits, player_target) + rank_weight * rank_loss(
-                    rank_logits, rank_target
-                )
+                embedding, player_logits, rank_logits = model(frames, player_target, move_positions)
+                identity_part = identity_loss(player_logits, player_target)
+                rank_part = rank_loss(rank_logits, rank_target)
+                if episode_sampler is None:
+                    loss = identity_part + rank_weight * rank_part
+                else:
+                    is_black = frames[:, 0, is_black_channel, 0, 0] > 0.5
+                    episode_part = episode_loss(
+                        embedding,
+                        players_per_batch,
+                        support,
+                        scale=episode_scale,
+                        is_black=is_black,
+                        colour_shrinkage=colour_shrinkage,
+                    )
+                    loss = (
+                        arcface_weight * identity_part
+                        + rank_weight * rank_part
+                        + episode_weight * episode_part
+                    )
+                    if align_weight > 0:
+                        loss = loss + align_weight * colour_alignment_loss(
+                            embedding, players_per_batch, is_black
+                        )
             loss.backward()
+            if history is not None:
+                # Detached sums stay on the device: no host sync until the log line.
+                window_loss = window_loss + loss.detach()
+                if episode_sampler is not None:
+                    window_episode = window_episode + episode_part.detach()
+                window_steps += 1
             if grad_clip:
                 nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
             optimizer.step()
@@ -544,18 +647,31 @@ def train_model(cfg) -> Path:
             step += 1
             if step == start_step + 1 or step % log_every == 0:
                 log.info(
-                    "epoch=%d step=%d loss=%.5f lr=%.2e",
+                    "epoch=%d step=%d loss=%.5f lr=%.2e%s",
                     epoch + 1,
                     step,
                     loss.item(),
                     current_lr,
+                    "" if episode_sampler is None else f" episode={episode_part.item():.5f}",
                 )
+                if history is not None and window_steps:
+                    history.log_train(
+                        step,
+                        epoch + 1,
+                        float(window_loss) / window_steps,
+                        current_lr,
+                        None if episode_sampler is None else float(window_episode) / window_steps,
+                    )
+                    window_loss = window_episode = 0.0
+                    window_steps = 0
             if val_loader is not None and val_every and step % val_every == 0:
                 val_loss, val_top1 = validate(
                     model, val_loader, device, rank_weight=rank_weight, amp=amp_enabled
                 )
                 log.info("validation step=%d loss=%.5f top1=%.4f", step, val_loss, val_top1)
                 validated_at = step
+                if history is not None:
+                    history.log_validation(step, val_loss, val_top1)
             if checkpoint_every and step % checkpoint_every == 0:
                 save_periodic("periodic")
             # Relative to this run: on a resume `step` starts in the thousands,
@@ -568,12 +684,16 @@ def train_model(cfg) -> Path:
         # and a resume from it starts the next epoch cleanly.
         if checkpoint_every_epochs and next_epoch % checkpoint_every_epochs == 0:
             save_periodic(f"epoch {next_epoch}")
+        if history is not None and next_epoch % plot_every == 0:
+            history.save(plot_dir, plot_title)
 
     if val_loader is not None and step != validated_at:
         val_loss, val_top1 = validate(
             model, val_loader, device, rank_weight=rank_weight, amp=amp_enabled
         )
         log.info("validation step=%d loss=%.5f top1=%.4f (final)", step, val_loss, val_top1)
+        if history is not None:
+            history.log_validation(step, val_loss, val_top1)
 
     output = cfg.get_path("train.checkpoint")
     _save_checkpoint(
@@ -586,4 +706,8 @@ def train_model(cfg) -> Path:
         optimizer=optimizer,
     )
     log.info("checkpoint written to %s after %d steps", output, step)
+    if history is not None:
+        curves = history.save(plot_dir, plot_title)
+        if curves is not None:
+            log.info("training curves written to %s", curves)
     return Path(output)

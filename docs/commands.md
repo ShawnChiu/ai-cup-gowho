@@ -41,6 +41,13 @@ test    600 players ( 7.5%),   67391 games ( 6.7%), 600 candidates (50 heavy)
 
 指令前面都要加 `python -m gowho.cli`。評估時用 `--set eval.out_dir=<目錄>` 指定評分集。
 
+`eval.max_handicap: 1`（預設）把 HD ≥ 2 的讓子棋排除在評分集外：官方兩份考卷都沒有這類棋，而且它們的黑白標記是反的（見 [analysis.md](analysis.md) 第 3 節）。
+排除後盤數不夠的候選人會從候選庫拿掉並印出 warning：v2 的 val 剩 588 位、test 剩 594 位，old 各剩 49 位。
+
+```bash
+python scripts/check_official.py      # 官方測試包的統計、重複棋譜檢查，並和 v2 評分集並排比較
+```
+
 舊切分的評分集（g100、g30、g10…big）用 `configs/local_eval_v1.yaml` 與 `local_eval_g*.yaml` 產生，指令見 git 歷史（`git show 53f3714:docs/commands.md`）。
 
 ## n-gram（純 CPU，約 7 秒）
@@ -153,11 +160,69 @@ python -m gowho.cli ensemble-submit --config configs/ensemble.yaml --set ensembl
 - 上一版 `seq_weight` 0.5：val 0.7593、全集 greedy 0.7426，test 0.7375，提交檔 `20261116_v2_ens5w50_seqs1s2w50_sinkhorn005.csv`
 - 前一版（Public 0.8460）是序列成員換成 `runs/seq_proto/emb/seq/seq_e_{set}.npz`：val 0.7484、全集 greedy 0.7263，提交檔與 `20261115_v2_ens5w50_seqe50_sinkhorn005.csv` 逐格相同
 
+## 打分實驗台（CPU 可跑）
+
+先把評分集每盤棋的向量算一次存起來，之後每試一種打分方式只要幾秒：
+
+```bash
+# 1. 算向量（每盤保留 4 組抽樣；--stratified 讓 4 組手數不重複、幾乎涵蓋整盤）
+python scripts/cache_embeddings.py --checkpoint runs/<名稱>/checkpoints/<檔名>.pt \
+    --eval-dir data/interim/v2/eval_v2_big --draws 4 --stratified \
+    --out data/interim/v2/cache/<名稱>_val.npz
+#    先用 --limit-candidates 60 試跑、看每秒幾盤，再跑全部
+
+# 2. 打分：印出官方分數、Top-1／Top-5，以及「執色 × 題目盤數」的分數表
+python scripts/score_lab.py --cache data/interim/v2/cache/<名稱>_val.npz
+
+# 掃一個參數，並列出每種題目盤數的最佳值
+python scripts/score_lab.py --cache <檔>.npz --sweep shrinkage=0,2,5,10,20,40
+python scripts/score_lab.py --cache <檔>.npz --pool softmax_mean --sweep temperature=0.02,0.05,0.1,0.2
+
+# 每種題目盤數用不同參數
+python scripts/score_lab.py --cache <檔>.npz --shrinkage 1=5,2=10,3=10,5=20 --hub-weight 1=0.75,2=0.5,3=0.5,5=0.25
+
+# 多個 checkpoint 集成：同一份評分集的多個快取，分數標準化後平均
+python scripts/score_lab.py --cache ep16.npz ep18.npz ep20.npz
+
+# CSLS、k-reciprocal 重排
+python scripts/score_lab.py --cache <檔>.npz --sweep csls_k=0,5,10,20
+python scripts/score_lab.py --cache <檔>.npz --sweep krecip_k=0,3,5,10
+
+# WCCN／LDA：先用訓練集玩家算背景向量（不是評分集、不是官方候選人）
+python scripts/background_embeddings.py --checkpoint <檔名>.pt --players 300 --games 10 \
+    --out data/interim/v2/cache/background_<名稱>.npz
+python scripts/score_lab.py --cache <檔>.npz --background data/interim/v2/cache/background_<名稱>.npz --backend wccn
+python scripts/score_lab.py --cache <檔>.npz --background <背景>.npz --backend lda --lda-dims 128
+```
+
+每次執行最後一行會印出 `predict_official.py --rule2 …`：把它原樣貼到提交指令，提交時用的就是實驗台量到的同一套規則。
+
+| 選項 | 預設 | 說明 |
+|---|---|---|
+| `--method` | `colour` | `colour` 同色 prototype（目前提交用）、`mean` 不分色、`pairwise` 逐盤比對取最像的 `--pairwise-k` 盤、`probe` 在候選庫向量上訓練 logistic regression |
+| `--pool` | `mean` | 題目的幾盤怎麼合併：`mean` 平均 cosine；`softmax_mean` 每盤先轉成 softmax 機率再平均（`--temperature`），有把握的那盤影響較大；`z_mean` 每盤先標準化再平均。註：把每盤的 log 機率相加，排序和 `mean` 完全相同，所以不提供 |
+| `--shrinkage` | `10` | 同色 prototype 往全部平均拉的力道 |
+| `--hub-weight`、`--hub-k` | `0.5`、`30` | gallery hubness 懲罰 |
+| `--znorm` | 關 | 每題的分數先減平均、除標準差 |
+| `--hd-weight`、`--hd-strength` | `0`、`2` | 讓先率先驗 |
+| `--draws` | 全部 | 只用前幾組抽樣，可以掃 `--sweep draws=1,2,3,4` |
+| `--csls-k` | `0`（關） | CSLS：扣掉每位候選人和最像的 k 題的平均相似度 |
+| `--krecip-k`、`--krecip-weight` | `0`（關）、`0.5` | k-reciprocal：候選人在題目前 k 名、題目也在候選人前幾名時加分 |
+| `--backend`、`--background`、`--lda-dims` | `none`、—、`128` | WCCN／LDA 先轉換所有向量；需要 `background_embeddings.py` 的輸出 |
+
+CSLS 和 k-reciprocal 會參考同一份檔案裡的其他題目，所以 Public、Private 一定分開算（`predict_official.py` 本來就分開）。
+
+數字選項都可以寫一個值，或 `1=…,2=…,3=…,5=…` 每種題目盤數各一個。**在 val 上調、最後在 test 上確認一次**：「每種盤數的最佳值」是在同一批題目上挑的，會偏樂觀。
+
 ## 掃描腳本
 
 ```bash
 # 每個 epoch × 評分集 × 查詢盤數的 loss 與準確率 → CSV（預設 v2 big；多個評分集時，其餘必須是最大 gallery 的前綴）
 python scripts/epoch_sweep.py --run runs/<名稱>
+
+# 用提交規則打分（--rule 單獨＝隊友的同色 prototype＋hub；後面可接 score_lab 的參數）
+# 每個 epoch 會印「執色 × 題目盤數」官方分數表，並另存 epoch_sweep_val_colour.csv
+python scripts/epoch_sweep.py --run runs/<名稱> --rule --ply-samples 4 --stratified
 
 # 把 sweep CSV 畫成 loss／Top-1 曲線，可放多個 run 比較（怎麼看見 results.md）
 python scripts/plot_sweep.py runs/<名稱>/epoch_sweep_val.csv --out runs/<名稱>/sweep.png
@@ -170,6 +235,46 @@ python scripts/fusion_sweep.py --checkpoint runs/<名稱>/checkpoints/<檔名>.p
 ```
 
 兩個腳本都有 `--split`、`--batch-size`、`--ply-samples`、`--seed`、`--out`。
+`epoch_sweep.py` 不加 `--rule` 時用平均 prototype 的 cosine（和以前一樣）；loss 欄位永遠用平均 prototype 算，換規則也能互相比較。
+
+## 提交：新增測試集用實驗台的規則
+
+```bash
+python scripts/predict_official.py --checkpoint <檔名>.pt --tests-dir <官方 tests 資料夾> \
+    --ngram-weight 0.2 --hd-prior-weight 0.05 --hungarian \
+    --ngram-weight2 0 --hd-prior-weight2 0 --ply-samples2 4 \
+    --rule2 krecip_k=5 shrinkage=1=5,2=10,3=10,5=20 \
+    --stratified2 --extra-checkpoints2 <另一個 epoch>.pt \
+    --out runs/submissions/submission_rule.csv
+```
+
+| 選項 | 說明 |
+|---|---|
+| `--rule2 …` | 新增測試集改用 `gowho.scoring` 規則打分；只寫 `--rule2` 就是隊友現在的規則（同色 shrinkage 10、hub 0.5），結果和 `--colour-shrinkage2 10 --hub-weight2 0.5` 相同。不能和那兩個選項同時用 |
+| `--stratified2` | 每盤的幾組抽樣手數不重複 |
+| `--extra-checkpoints2` | 多個 checkpoint 的分數標準化後平均 |
+| `--background2` | 規則有 `backend=wccn/lda` 時，每個 checkpoint 一份背景向量（順序相同） |
+
+不加這些選項時輸出和以前逐位元組相同；原測試集完全不受影響。
+
+## 權重平均（SWA）
+
+```bash
+python scripts/average_checkpoints.py runs/handicap_split2/checkpoints/step_00651636.pt \
+    runs/handicap_split2/checkpoints/step_00687838.pt runs/handicap_split2/checkpoints/step_00724040.pt \
+    --out runs/handicap_split2/avg_ep18_20.pt
+```
+
+同一個 run 後段的 checkpoint 權重平均成一個模型，推論成本和單一模型一樣。BatchNorm 統計量也是直接平均（近似），用前先和原本的 checkpoint 比一次。
+
+## KataGo 測速
+
+```bash
+python scripts/katago_speed.py --katago C:/katago/katago.exe --model C:/katago/<網路>.bin.gz --games 20 --plies 32
+```
+
+只跑 policy（`maxVisits=1`），印出每秒幾個局面，並換算訓練集、官方測試、模擬評分集各要幾小時；`--out` 另存每手「實際著手的 policy 機率與排名」。
+KataGo 執行檔（Eigen 是 CPU 版）從 GitHub releases 下載，網路從 katagotraining.org 下載，CPU 上用小網路（b10／b15）快很多。HD ≥ 2 的棋略過。
 
 ## 黑白棋取樣對照
 
@@ -188,6 +293,48 @@ python -m gowho.cli train --config configs/color_v2.yaml --set run.name=color2_b
 | `train.schedule_restart` | `false` | `true`：resume 後學習率重新 warmup 再 cosine（微調用），不接原本的曲線 |
 | `features.white_opening_fraction` | `null` | 白棋的開局取樣比例；`null` 跟黑棋相同，`0` 完全不抽開局 |
 | `features.white_opening_moves` | `null` | 白棋開局到第幾手（棋盤手數）；`null` 跟 `opening_moves`（60）相同 |
+| `train.max_handicap` | `null` | 設成 `1` 排除 HD ≥ 2 的讓子棋（黑白標記相反，見 [analysis.md](analysis.md) 第 3 節） |
+
+## 訓練曲線（自動）
+
+訓練時每個 epoch 結束、以及訓練結束時，會在最終 checkpoint 旁邊（用 `run.name` 時是 `runs/<名稱>/`）更新兩個檔：
+
+- `train_curves.png`：訓練 loss（有模擬考試 loss 時另畫一條）、holdout loss、holdout Top-1、學習率，epoch 交界畫淡線
+- `train_history.csv`：同樣的數字，訓練 loss 是每 `log_every` 步的平均
+
+| 設定 | 預設 | 說明 |
+|---|---|---|
+| `train.plot_every_epochs` | `1` | 每幾個 epoch 重畫一次；`0` 關閉 |
+| `train.plot_dir` | checkpoint 所在資料夾 | 圖和 CSV 寫到哪 |
+
+續跑時若寫進同一個資料夾，會接著原本的 CSV 畫成一條連續曲線。畫圖失敗只會記 warning，不會中斷訓練。
+holdout 是訓練玩家的其他棋，**不能拿來挑 checkpoint**，挑 checkpoint 仍用 `scripts/epoch_sweep.py`。
+
+## 下一輪訓練的設定檔
+
+```bash
+# 模擬考試式微調：每個 batch 4 位玩家 × (5 盤 gallery + 1～3 盤題目)，題目要認出自己的 prototype
+python -m gowho.cli train --config configs/episode.yaml \
+    --set train.resume=runs/handicap_split2/checkpoints/step_XXXXXXXX.pt
+
+# 白棋只有 1/4 從開局抽（黑棋不變），可從頭訓練或從 handicap checkpoint 微調
+python -m gowho.cli train --config configs/white_midgame.yaml
+```
+
+兩個設定檔都已設 `train.max_handicap: 1`。
+
+| 設定 | 預設 | 說明 |
+|---|---|---|
+| `train.episode.players` | — | 每個 batch 幾位玩家；設了就啟用模擬考試式 batch |
+| `train.episode.support` | — | 每位玩家幾盤當 gallery |
+| `train.episode.query_sizes` | `[1, 2, 3]` | 題目盤數，每個 batch 抽一個 |
+| `train.episode.weight` | `1.0` | 模擬考試 loss 的權重 |
+| `train.episode.arcface_weight` | `1.0` | ArcFace loss 的權重（設 0 只用模擬考試 loss） |
+| `train.episode.batches_per_epoch` | 自動 | 預設讓一個 epoch 看過的盤數和一般訓練差不多 |
+| `train.episode.colour_shrinkage` | `null` | 設數字就改用同色 prototype（和提交規則相同），題目每盤只和同色 prototype 比；`null` 是原本不分色 |
+| `train.episode.align_weight` | `0` | 拉近同一玩家黑棋、白棋 prototype 的 loss 權重；可試 `0.1` 搭配 `colour_shrinkage: 10` |
+
+一個 batch 最多 `players × (support + 最大題目盤數)` 盤（預設 32），比一般訓練的 24 盤多；記憶體不夠就調低 `players`。
 
 兩個 `white_*` 都存進 checkpoint。評分集全是黑棋，三組評估時抽法相同，可以直接比。
 

@@ -1,25 +1,33 @@
 # gowho — AI CUP 2026 圍棋競賽一：從圍棋棋譜集辨識玩家
 
-給定某位玩家的 5～20 盤棋，從 400 位候選玩家（每人 100 盤）中找出他是誰，輸出 Top-5。
-競賽期間 2026/09/08 – **11/03**，平台 AIdea。
+給定某位玩家的幾盤棋，從候選玩家中找出他是誰，輸出 Top-5。平台 AIdea，競賽自 2026/09/08 開始；原定 11/03 截止，11/08 加入新增測試集，新的截止日以 AIdea 公告為準。
+
+| | 原測試集 | 新增測試集 |
+|---|---|---|
+| 候選人 | 400 人，每人 100 盤 | 600 人，每人 10 盤 |
+| 每題 | 5／10／15／20 盤 | 1／2／3／5 盤 |
+| 執色 | 只有黑棋 | 黑白混合 |
+
+Public 分數是兩份考卷的平均。
 
 ## 目前狀態
 
-本地評分集 g100 big（gallery 100、2,000 題全部 5 盤）的 Top-1：
+2026-11-14：
 
-| 模型 | Top-1 | 說明 |
+| 考卷 | Public 分數 | 說明 |
 |---|---:|---|
-| n-gram baseline | 83.65% | 前 30 手 TF-IDF，純 CPU、7 秒 |
-| CNN + Transformer | 94.20% | `runs/cnn_10ep` epoch 7 |
-| **融合** | **96.40%** | n-gram 權重 0.10 |
+| 原測試集 | 1.0 | `handicap_ep20` + n-gram + Hungarian 指派 |
+| 新增測試集 | 約 0.60～0.64 | 同色 prototype + hubness 懲罰；由總分反推 |
+| **總分** | **0.80～0.82** | |
 
-切分已改為配合新增測試集：val、test 各 600 位候選人（50 位重度 + 550 位一般玩家），train 佔 87% 的棋譜；新切分還沒重訓。下一步見 [roadmap](docs/roadmap.md)。
+還能拉分的只剩新增測試集。切分已改為配合它：val、test 各 600 位候選人（50 位重度 + 550 位一般玩家），train 佔 87% 的棋譜；新切分的重訓 `handicap_split2` 進行中。下一步見 [roadmap](docs/roadmap.md)。
 
 ## 文件
 
 | 文件 | 內容 |
 |---|---|
 | [data.md](docs/data.md) | 資料概況、前處理、切分 |
+| [analysis.md](docs/analysis.md) | 資料觀察與優化方向：盤數分布、讓先與讓子棋、黑白差異 |
 | [model_overview.md](docs/model_overview.md) | 模型架構、訓練、推論 |
 | [results.md](docs/results.md) | 評估結果、怎麼看 loss 與準確率 |
 | [experiments.md](docs/experiments.md) | 待驗證的問題與優先順序 |

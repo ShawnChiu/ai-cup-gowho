@@ -12,6 +12,14 @@ mock uses, which this module checks rather than assumes. The second official
 set (10-game mixed-colour galleries, 1--5 game questions) needs only 15 games,
 so most players qualify; the first (100-game black galleries, up to 20-game
 questions) needs 120 black games, which only the split's heavy tier has.
+
+``max_handicap`` keeps games with ``HD[n] > max_handicap`` out of the mock.
+The official sets hold only ``HD[0]`` and ``HD[1]``, and an ``HD[2+]`` record
+is unusable as it stands: its setup stones are missing and its B/W labels are
+swapped, so the player's own moves are read off the wrong parity. The split was
+drawn counting those games, so a candidate can fall short once they are gone;
+such candidates are dropped from the pool (and logged) instead of failing the
+build, which keeps every remaining candidate inside the held-out split.
 """
 
 from __future__ import annotations
@@ -62,6 +70,7 @@ def build_local_eval(
     black_only: bool = True,
     unique_answers: bool = False,
     seed: int = 0,
+    max_handicap: int | None = None,
 ) -> LocalEvalSet:
     """Generate a mock candidate pool, question set and answer key.
 
@@ -84,18 +93,33 @@ def build_local_eval(
 
     pool = meta[meta["color"] == "B"] if black_only else meta
     pool = pool[pool["player_idx"].isin(candidate_players)]
+    chosen = np.asarray(candidate_players)
+    if max_handicap is not None:
+        if not has_hd:
+            raise ValueError("eval.max_handicap needs the store's hd column; rebuild the store")
+        pool = pool[pool["hd"] <= max_handicap]
 
     max_query = max(query_sizes)
     needed = gallery_size + max_query
-    counts = pool.groupby("player_idx").size()
+    counts = pool.groupby("player_idx").size().reindex(chosen, fill_value=0)
     short = counts[counts < needed]
-    if len(short):
+    if len(short) and max_handicap is not None:
+        log.warning(
+            "[%s] dropped %d of %d candidates left with fewer than %d games once HD > %d is out",
+            split,
+            len(short),
+            len(chosen),
+            needed,
+            max_handicap,
+        )
+        chosen = chosen[~np.isin(chosen, short.index.to_numpy())]
+        pool = pool[pool["player_idx"].isin(chosen)]
+    elif len(short):
         raise ValueError(
             f"{len(short)} candidate(s) have fewer than {needed} games "
             f"(fewest: {int(short.min())}); rebuild splits with a lower gallery_size"
         )
 
-    chosen = np.asarray(candidate_players)
     by_player = {int(p): idx.to_numpy() for p, idx in pool.groupby("player_idx").groups.items()}
 
     gallery_rows: list[dict] = []

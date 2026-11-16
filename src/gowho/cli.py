@@ -94,6 +94,8 @@ def cmd_make_eval(cfg) -> None:
 
     ``eval.candidates`` picks the pool: ``all`` candidates of the split, or only
     its ``heavy`` tier (the first official test set needs 120 black games each).
+    ``eval.max_handicap`` leaves out games above that ``HD[n]``, as the official
+    sets have none past ``HD[1]``.
     """
     store = GameStore.open(cfg.get_path("data.store_dir"))
     splits = load_splits(cfg.get_path("split.path"))
@@ -115,6 +117,7 @@ def cmd_make_eval(cfg) -> None:
             black_only=cfg.dotted("eval.black_only", True),
             unique_answers=cfg.dotted("eval.unique_answers", False),
             seed=cfg.dotted("eval.seed", 0) + (0 if split == "val" else 1),
+            max_handicap=cfg.dotted("eval.max_handicap", None),
         )
 
 

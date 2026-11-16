@@ -4,7 +4,7 @@ This stage matters as much as the encoder. The same embeddings can gain several
 points of Top-5 purely from how query and gallery games are pooled and how the
 resulting score matrix is normalised, and none of it needs retraining.
 
-Five ideas live here, cheapest first:
+Several ideas live here, cheapest first:
 
 * **pooling** -- averaging a candidate's gallery games into one prototype is the
   obvious move, but scoring every query game against every gallery game and
@@ -17,6 +17,13 @@ Five ideas live here, cheapest first:
 * **handicap prior** -- how often a player takes black with no komi (``HD[1]``)
   is a habit that shows in their gallery; a smoothed Bernoulli log-likelihood
   of the query's HD tags is added as a soft bonus, like the rank prior;
+* **k-reciprocal re-ranking** -- a candidate in a question's top list that
+  ranks that question high in return (:func:`k_reciprocal_bonus`);
+* **a trained backend** -- WCCN or LDA fitted on training players' embeddings
+  (:func:`fit_backend`) so the cosine weighs player-separating directions;
+* **question pooling** -- a question's games can be averaged, or turned into
+  per-game softmax distributions first and those averaged
+  (:func:`pool_questions`), which lets a decisive game outweigh a vague one;
 * **balanced assignment** -- the Public set has 400 questions and 400 candidates.
   *If* the organisers made that a bijection, Sinkhorn balancing beats independent
   argmax. This is an untested guess about the data; verify it against the
@@ -26,6 +33,7 @@ Five ideas live here, cheapest first:
 from __future__ import annotations
 
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 import numpy as np
 
@@ -155,8 +163,7 @@ def score_colour_prototypes(
         protos: :func:`colour_prototypes` output.
         question: ``(n_games,)`` question index per game, covering ``0..n-1``.
     """
-    is_black = np.asarray(is_black, dtype=bool)
-    per_game = np.where(is_black[:, None], queries @ protos[0].T, queries @ protos[1].T)
+    per_game = colour_game_scores(queries, is_black, protos)
     n_questions = int(question.max()) + 1
     sums = np.zeros((n_questions, protos.shape[1]), dtype=np.float64)
     np.add.at(sums, question, per_game)
@@ -164,6 +171,197 @@ def score_colour_prototypes(
     if np.any(counts == 0):
         raise ValueError("a question has no games")
     return (sums / counts[:, None]).astype(np.float32)
+
+
+def colour_game_scores(queries: np.ndarray, is_black: np.ndarray, protos: np.ndarray) -> np.ndarray:
+    """Cosine of every query game with the same-colour prototypes: ``(n_games, n_candidates)``."""
+    is_black = np.asarray(is_black, dtype=bool)
+    return np.where(is_black[:, None], queries @ protos[0].T, queries @ protos[1].T)
+
+
+def pool_questions(
+    per_game: np.ndarray,
+    question: np.ndarray,
+    *,
+    method: str = "mean",
+    temperature: float = 0.05,
+) -> np.ndarray:
+    """Fold per-game candidate scores into one row per question.
+
+    ``mean``
+        Average the games' scores: what :func:`score_colour_prototypes` does.
+        Adding the games' softmax log-probabilities ranks exactly the same --
+        each game's normaliser is the same for every candidate -- so that is
+        not offered separately.
+    ``softmax_mean``
+        Turn each game's row into a softmax over the candidates at
+        ``temperature`` and average the probabilities; the row is the log of
+        that mixture. A game that singles one candidate out puts its whole mass
+        there, while a lukewarm game spreads it, so one decisive game can
+        outvote several vague ones -- the opposite of averaging cosines, where
+        every game moves every candidate by the same kind of amount.
+    ``z_mean``
+        Standardise each game's row (zero mean, unit spread) before averaging,
+        so every game gets the same say whatever the spread of its cosines.
+
+    Args:
+        per_game: ``(n_games, n_candidates)``.
+        question: ``(n_games,)`` question index per game, covering ``0..n-1``.
+    """
+    question = np.asarray(question)
+    n_questions = int(question.max()) + 1
+    counts = np.bincount(question, minlength=n_questions)
+    if np.any(counts == 0):
+        raise ValueError("a question has no games")
+    rows = per_game.astype(np.float64)
+    if method == "softmax_mean":
+        if temperature <= 0:
+            raise ValueError(f"temperature must be positive, got {temperature}")
+        logits = rows / temperature
+        rows = np.exp(logits - _logsumexp(logits, axis=1, keepdims=True))
+    elif method == "z_mean":
+        rows = znorm_rows(rows).astype(np.float64)
+    elif method != "mean":
+        raise ValueError(f"method must be 'mean', 'softmax_mean' or 'z_mean', got {method!r}")
+    sums = np.zeros((n_questions, per_game.shape[1]), dtype=np.float64)
+    np.add.at(sums, question, rows)
+    pooled = sums / counts[:, None]
+    if method == "softmax_mean":
+        pooled = np.log(np.maximum(pooled, 1e-300))
+    return pooled.astype(np.float32)
+
+
+def znorm_rows(scores: np.ndarray) -> np.ndarray:
+    """Centre each question's row and scale it to unit standard deviation.
+
+    A 1-game question's scores spread wider than a 5-game question's, so a
+    fixed hub penalty or fusion weight bites differently on each; on z-scores
+    it means the same thing for every question.
+    """
+    centred = scores - scores.mean(axis=1, keepdims=True)
+    return (centred / np.maximum(scores.std(axis=1, keepdims=True), 1e-12)).astype(np.float32)
+
+
+def linear_probe_scores(
+    gallery: np.ndarray,
+    owner: np.ndarray,
+    queries: np.ndarray,
+    question: np.ndarray,
+    *,
+    c: float = 1.0,
+    seed: int = 0,
+) -> np.ndarray:
+    """Train a multinomial logistic regression on the gallery, score questions with it.
+
+    Uses the candidate pool only as labelled input to the scoring rule, as the
+    competition Q&A allows (Q10): the encoder is untouched. Each query game
+    gets a log-probability over the candidates and a question adds its games'.
+
+    Returns:
+        ``(n_questions, n_candidates)`` summed log-probabilities.
+    """
+    from sklearn.linear_model import LogisticRegression
+
+    probe = LogisticRegression(C=c, max_iter=300, random_state=seed)
+    probe.fit(gallery, owner)
+    if not np.array_equal(probe.classes_, np.arange(int(owner.max()) + 1)):
+        raise ValueError("every candidate needs at least one gallery game")
+    per_game = probe.predict_log_proba(queries)
+    question = np.asarray(question)
+    n_questions = int(question.max()) + 1
+    sums = np.zeros((n_questions, per_game.shape[1]), dtype=np.float64)
+    np.add.at(sums, question, per_game)
+    return sums.astype(np.float32)
+
+
+def k_reciprocal_bonus(scores: np.ndarray, k: int = 5, k_back: int | None = None) -> np.ndarray:
+    """1 where a candidate is in the question's top ``k`` *and* the question in theirs.
+
+    Each candidate ranks the questions by the same scores; ``k_back`` (default
+    ``k`` scaled by questions per candidate, at least 1) is how far down that
+    list the question must sit. A candidate that is merely everyone's runner-up
+    -- a hub -- appears in many top-``k`` lists but can rank only a few
+    questions first, so the mutual condition singles out the real pairs.
+
+    Uses the other questions of the same set as context (as :func:`csls` does);
+    never mix Public and Private questions in one call.
+    """
+    n_questions, n_candidates = scores.shape
+    k = max(1, min(k, n_candidates))
+    if k_back is None:
+        k_back = max(1, round(k * n_questions / n_candidates))
+    k_back = max(1, min(k_back, n_questions))
+    forward = np.zeros(scores.shape, dtype=bool)
+    rows = np.arange(n_questions)[:, None]
+    forward[rows, np.argpartition(-scores, k - 1, axis=1)[:, :k]] = True
+    backward = np.zeros(scores.shape, dtype=bool)
+    cols = np.arange(n_candidates)[None, :]
+    backward[np.argpartition(-scores, k_back - 1, axis=0)[:k_back, :], cols] = True
+    return (forward & backward).astype(np.float32)
+
+
+@dataclass(frozen=True)
+class EmbeddingBackend:
+    """An affine map fitted on labelled background embeddings, then re-normalised."""
+
+    kind: str
+    mean: np.ndarray
+    matrix: np.ndarray
+
+    def __call__(self, embeddings: np.ndarray) -> np.ndarray:
+        return l2_normalize((embeddings - self.mean) @ self.matrix)
+
+
+def fit_backend(
+    embeddings: np.ndarray,
+    owner: np.ndarray,
+    *,
+    kind: str = "wccn",
+    dims: int | None = None,
+    regularization: float = 0.05,
+) -> EmbeddingBackend:
+    """Fit WCCN or LDA on embeddings of *training* players (never the test pool).
+
+    ``wccn``
+        Whiten by the within-player covariance: directions along which one
+        player's games already scatter (colour, game phase, mood) are scaled
+        down, so the cosine leans on directions that separate players.
+    ``lda``
+        Project onto the ``dims`` directions with the largest between- to
+        within-player variance ratio, then whiten them.
+
+    ``regularization`` shrinks the within-player covariance towards a multiple
+    of the identity so few-game players do not blow up small eigenvalues.
+    """
+    x = l2_normalize(np.asarray(embeddings, dtype=np.float64))
+    owner = np.asarray(owner)
+    mean = x.mean(axis=0)
+    centred = x - mean
+    labels, inverse, counts = np.unique(owner, return_inverse=True, return_counts=True)
+    if np.any(counts < 2):
+        raise ValueError("every background player needs at least two games")
+    class_means = np.zeros((len(labels), x.shape[1]))
+    np.add.at(class_means, inverse, centred)
+    class_means /= counts[:, None]
+    within = centred - class_means[inverse]
+    s_within = within.T @ within / len(x)
+    d = x.shape[1]
+    s_within = (1 - regularization) * s_within + regularization * np.trace(s_within) / d * np.eye(d)
+    if kind == "wccn":
+        values, vectors = np.linalg.eigh(s_within)
+        matrix = vectors @ np.diag(values.clip(min=1e-12) ** -0.5) @ vectors.T
+    elif kind == "lda":
+        from scipy.linalg import eigh
+
+        s_between = (class_means * counts[:, None]).T @ class_means / len(x)
+        values, vectors = eigh(s_between, s_within)  # vectors.T @ s_within @ vectors = I
+        keep = min(dims or d, d)
+        matrix = vectors[:, np.argsort(values)[::-1][:keep]]
+    else:
+        raise ValueError(f"kind must be 'wccn' or 'lda', got {kind!r}")
+    return EmbeddingBackend(
+        kind=kind, mean=mean.astype(np.float32), matrix=matrix.astype(np.float32)
+    )
 
 
 def gallery_hubness(

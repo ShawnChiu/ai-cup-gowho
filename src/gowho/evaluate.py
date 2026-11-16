@@ -213,3 +213,57 @@ def accuracy_by_group(
             k=min(k, n_candidates),
         )
     return results
+
+
+COLOUR_GROUPS = ("black", "white", "mixed")
+
+
+def colour_group(colors) -> str:
+    """``black``, ``white`` or ``mixed``: the seats the player held in one question."""
+    seats = {str(c).strip().upper() for c in colors}
+    if not seats or not seats <= {"B", "W"}:
+        raise ValueError(f"unexpected colours {sorted(seats)!r}")
+    if len(seats) == 2:
+        return "mixed"
+    return "black" if seats == {"B"} else "white"
+
+
+def score_table(
+    scores: np.ndarray,
+    candidate_ids: np.ndarray,
+    truth: np.ndarray,
+    query_sizes: np.ndarray,
+    colour_groups: np.ndarray,
+    *,
+    metric: str = "score",
+    k: int = 5,
+) -> pd.DataFrame:
+    """Official score (or ``top1``/``top5``) by question colour x query size.
+
+    Rows are ``black``/``white``/``mixed`` plus ``all``, columns the query
+    sizes plus ``all``; a cell with no question is NaN (a one-game question is
+    never mixed). On the second official set white questions and one-game
+    questions carry most of the loss, and the headline alone hides which cell
+    a change moved.
+    """
+    if metric not in ("score", "top1", "top5"):
+        raise ValueError(f"metric must be 'score', 'top1' or 'top5', got {metric!r}")
+    order = np.argsort(-scores, axis=1)[:, :k]
+    matches = np.asarray(candidate_ids)[order] == np.asarray(truth).reshape(-1, 1)
+    per_question = {
+        "score": (matches * np.exp(-np.arange(matches.shape[1]))).sum(axis=1),
+        "top1": matches[:, 0].astype(float),
+        "top5": matches.any(axis=1).astype(float),
+    }[metric]
+    frame = pd.DataFrame(
+        {"group": np.asarray(colour_groups), "size": np.asarray(query_sizes), "v": per_question}
+    )
+    table = frame.pivot_table(index="group", columns="size", values="v", aggfunc="mean")
+    table["all"] = frame.groupby("group")["v"].mean()
+    overall = frame.groupby("size")["v"].mean()
+    overall["all"] = frame["v"].mean()
+    table.loc["all"] = overall
+    rows = [g for g in (*COLOUR_GROUPS, "all") if g in table.index]
+    table = table.loc[rows]
+    table.columns = [str(c) for c in table.columns]
+    return table

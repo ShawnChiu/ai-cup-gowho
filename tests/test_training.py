@@ -752,3 +752,144 @@ def test_handicap_frames_follow_the_store(store_dir):
 
 def test_old_spec_dicts_load_without_the_handicap_plane():
     assert FeatureSpec.from_dict({"k_plies": 4}).handicap_plane is False
+
+
+def test_training_can_leave_out_handicap_games(cfg, store_dir, monkeypatch):
+    _with_hd(store_dir, [0, 1, 2, 0, 3, 1])
+    seen = []
+
+    class Recording(GameDataset):
+        def __init__(self, store, rows, *args, **kwargs):
+            seen.append(store.meta["hd"].to_numpy()[rows])
+            super().__init__(store, rows, *args, **kwargs)
+
+    monkeypatch.setattr(training, "GameDataset", Recording)
+    cfg["train"]["max_handicap"] = 1
+    train_model(cfg)
+    assert seen and all((hd <= 1).all() for hd in seen)
+    assert sum(len(hd) for hd in seen) == 4
+
+
+def test_max_handicap_needs_the_store_hd_column(cfg):
+    cfg["train"]["max_handicap"] = 1
+    with pytest.raises(ValueError, match="hd column"):
+        train_model(cfg)
+
+
+def test_episode_training_runs_and_logs_its_loss(cfg, caplog):
+    cfg["train"]["episode"] = {"players": 2, "support": 1, "query_sizes": [1, 2]}
+    cfg["train"]["val_every_steps"] = 0
+    with caplog.at_level(logging.INFO, logger="gowho"):
+        path = train_model(cfg)
+    assert path.exists()
+    assert any("episode=" in record.getMessage() for record in caplog.records)
+
+
+def test_episode_training_refuses_weighted_sampling(cfg):
+    cfg["train"]["episode"] = {"players": 2, "support": 1, "query_sizes": [1]}
+    cfg["train"]["sampling"] = "sqrt"
+    with pytest.raises(ValueError, match="train.episode"):
+        train_model(cfg)
+
+
+def test_encoding_can_return_each_stratified_draw(cfg):
+    model, spec = load_checkpoint(train_model(cfg), torch.device("cpu"))
+    sgfs = [moves_to_sgf(_moves(g)) for g in range(3)]
+    kwargs = {"spec": spec, "device": torch.device("cpu"), "samples": 3, "stratified": True}
+
+    draws = encode_sgfs(model, sgfs, return_draws=True, raw=True, **kwargs)
+    assert draws.shape == (3, 3, 16)
+    averaged = encode_sgfs(model, sgfs, raw=True, **kwargs)
+    np.testing.assert_allclose(draws.mean(axis=1), averaged, atol=1e-5)
+    unit = encode_sgfs(model, sgfs, return_draws=True, **kwargs)
+    np.testing.assert_allclose(np.linalg.norm(unit, axis=-1), 1.0, atol=1e-5)
+    # The draws differ from one another, and from the independent sampler's.
+    assert not np.allclose(draws[:, 0], draws[:, 1])
+    independent = encode_sgfs(
+        model, sgfs, raw=True, spec=spec, device=torch.device("cpu"), samples=3
+    )
+    assert not np.allclose(independent, averaged)
+
+
+def test_training_writes_its_curves_next_to_the_checkpoint(cfg, tmp_path):
+    from gowho.models.curves import CURVES_PNG, HISTORY_CSV
+
+    cfg["train"]["log_every"] = 1
+    path = train_model(cfg)
+    png, csv = path.parent / CURVES_PNG, path.parent / HISTORY_CSV
+    assert png.exists() and png.stat().st_size > 0
+    rows = pd.read_csv(csv)
+    assert set(rows["kind"]) == {"train", "validation"}
+    train = rows[rows["kind"] == "train"]
+    assert list(train["step"]) == [1, 2]
+    assert train["episode"].isna().all()
+    assert (rows.loc[rows["kind"] == "validation", "val_top1"].between(0, 1)).all()
+
+
+def test_curves_can_be_turned_off(cfg):
+    from gowho.models.curves import CURVES_PNG
+
+    cfg["train"]["plot_every_epochs"] = 0
+    path = train_model(cfg)
+    assert not (path.parent / CURVES_PNG).exists()
+
+
+def test_a_failing_plot_does_not_stop_training(cfg, monkeypatch, caplog):
+    from gowho.models import curves
+
+    def broken(*args, **kwargs):
+        raise RuntimeError("no display")
+
+    monkeypatch.setattr(curves, "plot_curves", broken)
+    with caplog.at_level(logging.WARNING, logger="gowho"):
+        path = train_model(cfg)
+    assert path.exists()
+    assert "could not write training curves" in caplog.text
+
+
+def test_episode_loss_is_kept_in_the_history(cfg):
+    from gowho.models.curves import HISTORY_CSV
+
+    cfg["train"]["episode"] = {"players": 2, "support": 1, "query_sizes": [1, 2]}
+    cfg["train"]["val_every_steps"] = 0
+    path = train_model(cfg)
+    rows = pd.read_csv(path.parent / HISTORY_CSV)
+    assert rows.loc[rows["kind"] == "train", "episode"].notna().all()
+
+
+def test_a_resumed_run_continues_the_same_curves(cfg):
+    from gowho.models.curves import HISTORY_CSV
+
+    first = train_model(cfg)
+    cfg["train"]["resume"] = str(first)
+    cfg["train"]["max_steps"] = 1
+    train_model(cfg)
+    train = pd.read_csv(first.parent / HISTORY_CSV).query("kind == 'train'")
+    assert list(train["step"]) == [1, 2, 3]
+
+
+def test_colour_episode_and_alignment_terms_train(cfg, caplog):
+    cfg["train"]["episode"] = {
+        "players": 2,
+        "support": 1,
+        "query_sizes": [1, 2],
+        "colour_shrinkage": 5.0,
+        "align_weight": 0.1,
+    }
+    cfg["train"]["val_every_steps"] = 0
+    with caplog.at_level(logging.INFO, logger="gowho"):
+        path = train_model(cfg)
+    assert path.exists()
+    assert "colour_shrinkage=5.0" in caplog.text
+
+
+def test_the_is_black_plane_is_where_training_reads_it(cfg):
+    from gowho.features import played_channel
+    from gowho.models.spec import FeatureSpec, game_frames
+
+    spec = FeatureSpec.from_config(cfg)
+    channel = played_channel(spec.history_planes) - 1
+    moves = np.array(_moves(0), dtype=np.int16)
+    black = game_frames(moves, True, spec, np.random.default_rng(0), augment=False)
+    white = game_frames(moves, False, spec, np.random.default_rng(0), augment=False)
+    assert black[:, channel].min() == 1.0 and white[:, channel].max() == 0.0

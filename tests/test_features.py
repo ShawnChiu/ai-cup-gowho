@@ -183,3 +183,34 @@ def test_handicap_plane_is_on_only_for_hd1(handicap, expected):
     assert x.shape == (2, plain.shape[1] + 1, 19, 19)
     np.testing.assert_array_equal(x[:, :-1], plain)
     assert np.all(x[:, -1] == expected)
+
+
+def test_stratified_draws_cover_the_game_before_repeating():
+    from gowho.features import sample_plies, stratified_ply_draws
+
+    rng = np.random.default_rng(0)
+    draws = stratified_ply_draws(220, True, 32, rng, draws=6, opening_moves=60)
+    own_early = set(range(0, 60, 2))
+    own_late = set(range(60, 220, 2))
+    seen = np.concatenate(draws)
+    # 30 opening plies, 16 per draw: covered after two draws; 80 later plies
+    # at 16 per draw: covered after five.
+    assert set(np.concatenate(draws[:2])) >= own_early
+    assert set(np.concatenate(draws[:5])) >= own_late
+    assert set(seen) <= own_early | own_late
+    for plies in draws:
+        assert len(plies) == 32 and len(set(plies)) == 32
+        assert (plies < 60).sum() == 16
+        assert np.all(np.diff(plies) > 0)
+    # Same opening/later quota as an independent draw.
+    single = sample_plies(220, True, 32, np.random.default_rng(1), opening_moves=60)
+    assert (single < 60).sum() == 16
+
+
+def test_stratified_draws_pad_short_games_like_sample_plies():
+    from gowho.features import stratified_ply_draws
+
+    draws = stratified_ply_draws(20, False, 32, np.random.default_rng(0), draws=3)
+    for plies in draws:
+        assert len(plies) == 32
+        assert np.all(plies % 2 == 1) and plies.max() < 20
