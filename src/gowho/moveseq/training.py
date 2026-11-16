@@ -103,20 +103,23 @@ def prototype_loss(embeddings: torch.Tensor, per_player: int, temperature: float
 class PlayerBatches:
     """Batches of ``players`` distinct players times ``per_player`` distinct games.
 
-    Players are drawn in proportion to their game count, so a game is about as
-    likely to be in a batch as under the usual uniform shuffle; only the
-    grouping changes. Players with fewer than ``per_player`` games are left out.
-    Yields positions into the ``targets`` array.
+    By default players are drawn in proportion to their game count, so a game is
+    about as likely to be in a batch as under the usual uniform shuffle; only
+    the grouping changes. ``uniform=True`` draws every player equally often
+    instead (a player-balanced pass for the long tail). Players with fewer than
+    ``per_player`` games are left out. Yields positions into ``targets``.
     """
 
-    def __init__(self, targets: np.ndarray, players: int, per_player: int, seed: int):
+    def __init__(
+        self, targets: np.ndarray, players: int, per_player: int, seed: int, uniform: bool = False
+    ):
         order = np.argsort(targets, kind="stable")
         classes, starts, counts = np.unique(targets[order], return_index=True, return_counts=True)
         keep = counts >= per_player
         if keep.sum() < players:
             raise ValueError(f"only {keep.sum()} players have {per_player} games")
         self.order, self.starts, self.counts = order, starts[keep], counts[keep]
-        self.weights = self.counts / self.counts.sum()
+        self.weights = None if uniform else self.counts / self.counts.sum()
         self.players, self.per_player = players, per_player
         self.rng = np.random.default_rng(seed)
 
@@ -227,14 +230,23 @@ def train_moveseq(cfg) -> Path:
     proto_games = cfg.dotted("train.proto.games_per_player", 4)
     proto_temperature = cfg.dotted("train.proto.temperature", 0.05)
     arcface_weight = cfg.dotted("train.proto.arcface_weight", 1.0) if proto_players else 1.0
+    proto_weight = cfg.dotted("train.proto.loss_weight", 1.0)
+    sampling = cfg.dotted("train.proto.sampling", "games")
+    if sampling not in ("games", "players"):
+        raise ValueError(f"train.proto.sampling must be games or players, got {sampling!r}")
     sampler = None
     if proto_players:
         batch_size = proto_players * proto_games
-        sampler = PlayerBatches(classes[player[rows]], proto_players, proto_games, seed)
+        sampler = PlayerBatches(
+            classes[player[rows]], proto_players, proto_games, seed, uniform=sampling == "players"
+        )
         log.info(
-            "prototype loss: %d players x %d games, temperature %g, ArcFace weight %g",
+            "player batches: %d players x %d games drawn by %s; prototype loss weight %g "
+            "(temperature %g), ArcFace weight %g",
             proto_players,
             proto_games,
+            sampling,
+            proto_weight,
             proto_temperature,
             arcface_weight,
         )
@@ -293,8 +305,10 @@ def train_moveseq(cfg) -> Path:
             loss = arcface_weight * criterion(
                 model.logits(embeddings, target[index]), target[index]
             )
-            if sampler is not None:
-                loss = loss + prototype_loss(embeddings, proto_games, proto_temperature)
+            if sampler is not None and proto_weight:
+                loss = loss + proto_weight * prototype_loss(
+                    embeddings, proto_games, proto_temperature
+                )
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             if grad_clip:

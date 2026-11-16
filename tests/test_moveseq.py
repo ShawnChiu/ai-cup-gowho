@@ -321,6 +321,21 @@ def test_player_batches_group_distinct_games_of_distinct_players():
         PlayerBatches(targets, players=4, per_player=3, seed=0)
 
 
+def test_player_batches_can_draw_players_uniformly():
+    targets = np.array([0] * 90 + [1] * 5 + [2] * 5)
+    seen = {
+        uniform: np.bincount(
+            np.concatenate(
+                [targets[PlayerBatches(targets, 1, 2, s, uniform).sample()] for s in range(600)]
+            ),
+            minlength=3,
+        )
+        for uniform in (False, True)
+    }
+    assert seen[False][0] > 0.8 * seen[False].sum()
+    assert np.allclose(seen[True] / seen[True].sum(), 1 / 3, atol=0.06)
+
+
 def test_prototype_finetune_starts_from_a_checkpoint(cfg, tmp_path):
     first = train_moveseq(cfg)
     start = load_checkpoint(first, torch.device("cpu")).state_dict()
@@ -331,7 +346,12 @@ def test_prototype_finetune_starts_from_a_checkpoint(cfg, tmp_path):
             "learning_rate": 0.0,
             "lr_schedule": "none",
             "checkpoint": str(tmp_path / "pf" / "final.pt"),
-            "proto": {"players": 2, "games_per_player": 2, "arcface_weight": 0.5},
+            "proto": {
+                "players": 2,
+                "games_per_player": 2,
+                "arcface_weight": 0.5,
+                "sampling": "players",
+            },
         }
     )
     tuned = load_checkpoint(train_moveseq(cfg), torch.device("cpu")).state_dict()

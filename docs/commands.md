@@ -142,7 +142,7 @@ python -m gowho.cli moveseq-train --config configs/moveseq.yaml --set run.name=<
 | `train.d4` | `false` | 每盤隨機旋轉翻轉；評估時配 `eval.d4_tta` |
 | `train.limit_games` | — | 只用隨機抽出的 N 盤（快速檢查用） |
 | `train.init_checkpoint` | — | 從這個 checkpoint 的權重開始（模型設定須相同），用於微調 |
-| `train.proto.players` | `0` | 原型 loss（GE2E 式）：每批 players 人 × `games_per_player` 盤，每盤對批內各人平均（自己的用 leave-one-out）做 cosine softmax（`temperature`），再加 `arcface_weight` × ArcFace；`0` 為關閉。玩家依盤數比例抽 |
+| `train.proto.players` | `0` | 原型 loss（GE2E 式）：每批 players 人 × `games_per_player` 盤，每盤對批內各人平均（自己的用 leave-one-out）做 cosine softmax（`temperature`），再加 `arcface_weight` × ArcFace；`0` 為關閉。`sampling: games` 玩家依盤數比例抽、`players` 每位玩家機率相同；`loss_weight: 0` 只保留分組抽樣（純 ArcFace） |
 | `eval.shrinkage`／`hubness_weight`／`hubness_k` | `10`／`0.5`／`30` | 同色原型的收縮量與 hubness 懲罰 |
 
 ## Ensemble 與提交檔（純 CPU）

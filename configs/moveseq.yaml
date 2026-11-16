@@ -55,6 +55,10 @@ train:
     games_per_player: 4
     temperature: 0.05
     arcface_weight: 0.5
+    # Set 0 to keep only the player-grouped batches (plain ArcFace).
+    loss_weight: 1.0
+    # games: players drawn in proportion to their games; players: uniformly.
+    sampling: games
   log_file: runs/moveseq/train.log
   checkpoint_dir: runs/moveseq/checkpoints
   checkpoint: runs/moveseq/final.pt
