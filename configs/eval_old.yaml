@@ -1,0 +1,13 @@
+inherits: local_eval.yaml
+
+# Mock of the FIRST official test set (pub_/priv_) on the new split: black-only
+# 100-game galleries, 5/10/15/20-game questions. Only the 50 heavy candidates
+# per split have the 120 black games this needs, so the pool is 50-way instead
+# of 400-way -- easier than the real thing. It is a regression alarm for a set
+# that is already near 99%, not a benchmark.
+eval:
+  out_dir: data/interim/v2/eval_old
+  candidates: heavy
+  gallery_size: 100
+  query_sizes: [5, 10, 15, 20]
+  black_only: true

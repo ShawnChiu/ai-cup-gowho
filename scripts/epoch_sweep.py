@@ -50,11 +50,11 @@ from gowho.models.inference import encode_sgfs, group_means, load_checkpoint, no
 from gowho.utils.device import resolve_device
 from gowho.utils.logging import get_logger, setup_logging
 
-# g100 sits at a 99% Top-1 ceiling, so the smaller galleries are what separate models.
-DEFAULT_EVAL_DIRS = [
-    Path("data/interim") / name
-    for name in ("local_eval_g30_big", "local_eval_g10_big", "local_eval_g5_big")
-]
+# The second official test set (10-game mixed-colour galleries, 1-5 game
+# questions) is where models still differ; the first sits near 99%. Runs trained
+# on the first split (configs/local_eval_v1.yaml) must pass their own
+# data/interim/local_eval_* sets instead -- these candidates are in their train set.
+DEFAULT_EVAL_DIRS = [Path("data/interim/v2/eval_v2_big")]
 
 
 def epoch_boundaries(log_path: Path) -> dict[int, int]:

@@ -48,18 +48,9 @@ from gowho.utils.logging import get_logger, setup_logging
 
 DEFAULT_EVAL_DIRS = [
     Path("data/interim") / name
-    for name in (
-        "local_eval",
-        "local_eval_g30",
-        "local_eval_g10",
-        "local_eval_g7",
-        "local_eval_g5",
-        "local_eval_g1",
-        "local_eval_g100_big",
-        "local_eval_g30_big",
-        "local_eval_g10_big",
-        "local_eval_g5_big",
-    )
+    # Same split and seed, so both share one gallery. Runs trained on the first
+    # split need their own data/interim/local_eval_* sets via --eval-dirs.
+    for name in ("v2/eval_v2", "v2/eval_v2_big")
 ]
 # The CNN leads everywhere, so the grid is densest where n-gram is a light correction.
 DEFAULT_WEIGHTS = [0.0, 0.05, 0.1, 0.15, 0.2, 0.25, 0.3, 0.4, 0.5, 0.6, 0.75, 1.0]

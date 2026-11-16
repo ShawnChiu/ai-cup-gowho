@@ -1,37 +1,39 @@
 inherits: data.yaml
 
 # Train / val / test over the 8,007 players -- by identity, never by game.
-# Stratified on candidate eligibility: a candidate needs
-# gallery_size + max(query_sizes) = 120 black games and only 1,281 players have
-# that many, so a plain random 10% slice would yield ~128 candidates instead of
-# the 400 the competition poses. val and test each take 400 eligible players
-# first.
-#
-# return_fill_to_train: val and test hold only their 400 candidates and every
-# other player goes to train (7,207 / 400 / 400). The 802 players that used to
-# pad val/test to 8:1:1 were never scored, so this only adds training data.
-# Candidates are drawn before the fill step, so they -- and every eval set built
-# from them -- are identical to the old 8:1:1 split. runs/cnn_10ep was trained
-# on that split; to rebuild it, see docs/commands.md.
+# Shaped for the second official test set (pub2_/priv2_): 600 candidates with
+# 10 games of both colours, questions of 1/2/3/5 games. Such a candidate needs
+# only 15 games, so val and test each take
+#   n_heavy = 50       players with >= 120 black games, enough to also mock the
+#                      first test set (100-game galleries) as a regression check
+#   600 - 50 = 550     other players with >= 15 games of both colours
+# and every remaining player goes to train: ~12.6% of games leave training,
+# against 35.5% under the first layout (local_eval_v1.yaml), which needed 400
+# heavy players per split.
 split:
-  path: data/interim/splits_full.csv
+  path: data/interim/splits_v2.csv
   ratios: [8, 1, 1]
   return_fill_to_train: true
+  n_candidates: 600
+  min_candidate_games: 15
+  require_both_colors: true
+  n_heavy: 50
+  min_heavy_black_games: 120
   seed: 0
 
-# Local mirror of the competition scoring protocol. val stands in for Public,
-# test for Private -- keep test untouched until the very end.
+# Local mirror of the second official test set. val stands in for Public,
+# test for Private -- keep test untouched until the very end. The first test
+# set's mock is eval_old.yaml.
 eval:
-  out_dir: data/interim/local_eval
+  out_dir: data/interim/v2/eval_v2
   run_on: val
-  n_candidates: 400
-  gallery_size: 100
-  query_sizes: [5, 10, 15, 20]
+  # all -- every candidate of the split; heavy -- only its n_heavy tier
+  candidates: all
+  gallery_size: 10
+  query_sizes: [1, 2, 3, 5]
   questions_per_size: 100
-  # Mirrors the real data: candidates and queries are black games only.
-  black_only: true
-  # The official set has 400 questions and 400 candidates, which MIGHT be a
-  # bijection. Leaving this false keeps that unverified guess out of the mock;
-  # flip it on only to exercise gowho.matching.sinkhorn.
+  # Both colours on both sides, as in the official files.
+  black_only: false
+  # Answers may repeat and some candidates answer nothing (600 vs 400).
   unique_answers: false
   seed: 0

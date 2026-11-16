@@ -6,17 +6,12 @@ of submissions a day and no diagnostics.
 The mock files use the *exact* column layout of the official candidate pool and
 test questions, so the same inference code runs against both.
 
-Games per player are heavily skewed -- the median training player has 25 black
-games but 1,281 of them have 120 or more -- so the mock can use the real
-gallery size of 100 and still find its 400 candidates. Candidates are therefore
-drawn from players with at least ``gallery_size + max(query_sizes)`` black games,
-which also matches how the organisers must have built the real pool.
-
-The cost is real and worth knowing: because eligibility selects for prolific
-players, the 800 val+test candidates hold 35.6% of all games even though they are
-10% of the players. That is still the right trade -- validating a
-re-identification model on games whose player it trained on measures nothing --
-but it is why the 8:1:1 player split comes out as 57:21:21 by game.
+Which players may be candidates is decided by :mod:`gowho.splits`; every one
+must hold at least ``gallery_size + max(query_sizes)`` games of the colours the
+mock uses, which this module checks rather than assumes. The second official
+set (10-game mixed-colour galleries, 1--5 game questions) needs only 15 games,
+so most players qualify; the first (100-game black galleries, up to 20-game
+questions) needs 120 black games, which only the split's heavy tier has.
 """
 
 from __future__ import annotations
