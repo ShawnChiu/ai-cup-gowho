@@ -6,13 +6,14 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-import torch
 
-from gowho.features import NUM_CHANNELS
-from gowho.models.averaging import average_checkpoints
-from gowho.models.inference import encode_sgfs, load_checkpoint
-from gowho.models.model import GoWhoModel
-from gowho.models.spec import FeatureSpec
+torch = pytest.importorskip("torch")
+
+from gowho.features import NUM_CHANNELS  # noqa: E402
+from gowho.models.averaging import average_checkpoints  # noqa: E402
+from gowho.models.inference import encode_sgfs, load_checkpoint  # noqa: E402
+from gowho.models.model import GoWhoModel  # noqa: E402
+from gowho.models.spec import FeatureSpec  # noqa: E402
 
 KWARGS = {
     "in_channels": NUM_CHANNELS,
