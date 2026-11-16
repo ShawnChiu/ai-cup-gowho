@@ -18,7 +18,12 @@ from gowho.moveseq.inference import (  # noqa: E402
     save_checkpoint,
 )
 from gowho.moveseq.model import PAD, MoveSequenceModel, pad_games  # noqa: E402
-from gowho.moveseq.training import WeightAverage, train_moveseq  # noqa: E402
+from gowho.moveseq.training import (  # noqa: E402
+    PlayerBatches,
+    WeightAverage,
+    prototype_loss,
+    train_moveseq,
+)
 from gowho.sgf import moves_to_sgf  # noqa: E402
 from gowho.utils.config import Config  # noqa: E402
 
@@ -280,6 +285,89 @@ def test_feature_cache_is_rebuilt_for_other_rows(cfg, tmp_path):
     np.testing.assert_array_equal(first, again)
     np.testing.assert_array_equal(first, move_features([_spread_game(g) for g in range(3)], 1, 48))
     np.testing.assert_array_equal(other, move_features([_spread_game(g) for g in (3, 4)], 1, 48))
+
+
+def test_prototype_loss_matches_a_direct_computation():
+    torch.manual_seed(0)
+    embeddings = torch.randn(3 * 4, 8)
+    loss = prototype_loss(embeddings, per_player=4, temperature=0.1)
+
+    e = torch.nn.functional.normalize(embeddings, dim=-1).view(3, 4, 8)
+    total = 0.0
+    for j in range(3):
+        for i in range(4):
+            sims = []
+            for k in range(3):
+                games = [e[k, m] for m in range(4) if not (k == j and m == i)]
+                centre = torch.nn.functional.normalize(torch.stack(games).sum(0), dim=0)
+                sims.append(torch.dot(e[j, i], centre))
+            logits = torch.stack(sims) / 0.1
+            total += -torch.log_softmax(logits, 0)[j]
+    assert loss.item() == pytest.approx(total.item() / 12, rel=1e-5)
+
+
+def test_prototype_loss_is_low_when_players_separate():
+    centres = torch.eye(4)
+    separated = centres.repeat_interleave(3, 0) + 0.01 * torch.randn(12, 4)
+    mixed = torch.randn(12, 4)
+    assert prototype_loss(separated, 3, 0.05) < 0.01 < prototype_loss(mixed, 3, 0.05)
+
+
+def test_player_batches_group_distinct_games_of_distinct_players():
+    targets = np.array([0] * 10 + [1] * 5 + [2] * 2 + [3] * 7)
+    sampler = PlayerBatches(targets, players=3, per_player=3, seed=0)
+    for _ in range(50):
+        index = sampler.sample()
+        groups = targets[index].reshape(3, 3)
+        assert (groups == groups[:, :1]).all()
+        assert len(set(groups[:, 0])) == 3
+        assert 2 not in groups
+        assert len(set(index)) == 9
+    with pytest.raises(ValueError, match="only 3 players"):
+        PlayerBatches(targets, players=4, per_player=3, seed=0)
+
+
+def test_player_batches_can_draw_players_uniformly():
+    targets = np.array([0] * 90 + [1] * 5 + [2] * 5)
+    seen = {
+        uniform: np.bincount(
+            np.concatenate(
+                [targets[PlayerBatches(targets, 1, 2, s, uniform).sample()] for s in range(600)]
+            ),
+            minlength=3,
+        )
+        for uniform in (False, True)
+    }
+    assert seen[False][0] > 0.8 * seen[False].sum()
+    assert np.allclose(seen[True] / seen[True].sum(), 1 / 3, atol=0.06)
+
+
+def test_prototype_finetune_starts_from_a_checkpoint(cfg, tmp_path):
+    first = train_moveseq(cfg)
+    start = load_checkpoint(first, torch.device("cpu")).state_dict()
+    cfg["train"].update(
+        {
+            "init_checkpoint": str(first),
+            "epochs": 1,
+            "learning_rate": 0.0,
+            "lr_schedule": "none",
+            "checkpoint": str(tmp_path / "pf" / "final.pt"),
+            "proto": {
+                "players": 2,
+                "games_per_player": 2,
+                "arcface_weight": 0.5,
+                "sampling": "players",
+            },
+        }
+    )
+    tuned = load_checkpoint(train_moveseq(cfg), torch.device("cpu")).state_dict()
+    # Zero learning rate: the weights must be exactly the loaded ones.
+    for key, value in start.items():
+        torch.testing.assert_close(tuned[key], value)
+
+    cfg["moveseq"]["dim"] = 32
+    with pytest.raises(ValueError, match="was trained with"):
+        train_moveseq(cfg)
 
 
 def test_weight_average_follows_the_model():
