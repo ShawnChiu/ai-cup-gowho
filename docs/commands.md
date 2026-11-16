@@ -147,8 +147,10 @@ python -m gowho.cli ensemble-submit --config configs/ensemble.yaml --set ensembl
 - 檔名裡的 `{set}` 代入題組：`ensemble-eval` 用 `ensemble.eval.set`（預設 `local`），`ensemble-submit` 依序用 `ensemble.submit.sets`（`pub2`、`priv2`）
 - `in_eval: false` 的 CNN 群組（舊切分模型，看過 v2 評分集的玩家）只用在提交檔，模擬集分數不含它
 - 提交檔從 `ensemble.submit.base` 複製，只覆寫設定的題組；第一輪測試題照舊
-- 換成員用 `--set`，例如 `--set "ensemble.seq_files=[runs/seq_proto/emb/seq/seq_e_{set}.npz, runs/moveseq_s1/scores_v2big.npz]"`
-- `configs/ensemble.yaml` 是目前最佳（Public 0.8460）：v2 big val 一人一題 0.7484、全集 greedy 0.7263，提交檔與 `20261115_v2_ens5w50_seqe50_sinkhorn005.csv` 逐格相同
+- 換成員用 `--set`，含 `{set}` 的路徑要加引號（否則 YAML 當成 dict），例如 `--set "ensemble.seq_files=['runs/seq_proto/emb/seq/seq_e_{set}.npz', runs/moveseq_s1/scores_v2big.npz]"`
+- 序列模型在正式題（`pub2`、`priv2`）與模擬集的 embedding：`python scripts/moveseq_embed.py --checkpoint runs/<run>/final.pt --name <run> --sets local pub2 priv2 --out runs/b7_seq/emb`（embed 設定與 `moveseq-eval` 相同）
+- `configs/ensemble.yaml` 是目前最佳：序列成員為 `moveseq_s1`、`moveseq_s2` 平均，v2 big val 一人一題 0.7593、全集 greedy 0.7426，v2 big test 一人一題 0.7375，提交檔 `20261116_v2_ens5w50_seqs1s2w50_sinkhorn005.csv`（Public 尚未回報）
+- 前一版（Public 0.8460）是序列成員換成 `runs/seq_proto/emb/seq/seq_e_{set}.npz`：val 0.7484、全集 greedy 0.7263，提交檔與 `20261115_v2_ens5w50_seqe50_sinkhorn005.csv` 逐格相同
 
 ## 掃描腳本
 
