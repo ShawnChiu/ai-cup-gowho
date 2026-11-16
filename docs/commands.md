@@ -125,6 +125,8 @@ python -m gowho.cli cnn-eval --config configs/baseline_cnn.yaml --set run.name=<
 python -m gowho.cli moveseq-train --config configs/moveseq.yaml --set run.name=<名稱>                    # 12 epoch，3070 Ti 約 3 小時
 python -m gowho.cli moveseq-train --config configs/moveseq.yaml --set run.name=<名稱> --set train.epochs=5   # 75 分鐘的快速對照
 python -m gowho.cli moveseq-eval  --config configs/moveseq.yaml --set run.name=<名稱>                    # 評估 final.pt（預設 v2 big）
+# 原型對齊微調：從已訓練好的模型接 1 epoch，固定學習率 1e-4
+python -m gowho.cli moveseq-train --config configs/moveseq.yaml --set run.name=<名稱> --set seed=<原模型 seed>   --set train.init_checkpoint=runs/<原模型>/final.pt --set train.epochs=1 --set train.learning_rate=0.0001   --set train.warmup_steps=200 --set train.lr_schedule=none --set train.proto.players=32
 ```
 
 - 第一次訓練會把整個訓練集重播一遍算盤面特徵（約 2～4 分鐘），存到 `data/processed/moveseq_features_v<版本>.npy`，之後直接讀
@@ -139,6 +141,8 @@ python -m gowho.cli moveseq-eval  --config configs/moveseq.yaml --set run.name=<
 | `train.epochs` | `12` | 學習率曲線照這個長度排，不支援續跑 |
 | `train.d4` | `false` | 每盤隨機旋轉翻轉；評估時配 `eval.d4_tta` |
 | `train.limit_games` | — | 只用隨機抽出的 N 盤（快速檢查用） |
+| `train.init_checkpoint` | — | 從這個 checkpoint 的權重開始（模型設定須相同），用於微調 |
+| `train.proto.players` | `0` | 原型 loss（GE2E 式）：每批 players 人 × `games_per_player` 盤，每盤對批內各人平均（自己的用 leave-one-out）做 cosine softmax（`temperature`），再加 `arcface_weight` × ArcFace；`0` 為關閉。玩家依盤數比例抽 |
 | `eval.shrinkage`／`hubness_weight`／`hubness_k` | `10`／`0.5`／`30` | 同色原型的收縮量與 hubness 懲罰 |
 
 ## Ensemble 與提交檔（純 CPU）

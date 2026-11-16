@@ -45,6 +45,16 @@ train:
   feature_cache: data/processed/moveseq_features.npy
   # Set to an int to train on a random subset of games (smoke runs).
   limit_games: null
+  # Start from these weights (same moveseq settings) instead of random ones.
+  init_checkpoint: null
+  # GE2E-style prototype loss: batches of `players` x `games_per_player`, each
+  # game scored against the batch's per-player means (its own leave-one-out),
+  # plus arcface_weight x the ArcFace loss. players: 0 = off (plain ArcFace).
+  proto:
+    players: 0
+    games_per_player: 4
+    temperature: 0.05
+    arcface_weight: 0.5
   log_file: runs/moveseq/train.log
   checkpoint_dir: runs/moveseq/checkpoints
   checkpoint: runs/moveseq/final.pt

@@ -21,6 +21,7 @@ from pathlib import Path
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 from torch import nn
 
 from ..data import GameStore
@@ -76,6 +77,58 @@ def _feature_cache(cfg, version: int) -> Path | None:
     return path.with_name(f"{path.stem}_v{version}.npy")
 
 
+def prototype_loss(embeddings: torch.Tensor, per_player: int, temperature: float) -> torch.Tensor:
+    """GE2E-style loss: each game against every player's mean of the batch.
+
+    ``embeddings`` is ``(players * per_player, dim)`` with each player's games
+    contiguous. A game is scored by cosine against the mean of its own player's
+    *other* games (leave-one-out) and the mean of every other player's games,
+    and the softmax over those ``players`` similarities must pick its own --
+    the same shape as the test, a few games matched to unseen players' means.
+    """
+    if per_player < 2:
+        raise ValueError("the prototype loss needs at least 2 games per player")
+    e = F.normalize(embeddings.float(), dim=-1)
+    players = e.shape[0] // per_player
+    grouped = e.view(players, per_player, -1)
+    total = grouped.sum(1)
+    centroids = F.normalize(total, dim=-1)
+    sim = e @ centroids.T  # (games, players)
+    owner = torch.arange(players, device=e.device).repeat_interleave(per_player)
+    own = F.normalize(total[owner] - e, dim=-1)
+    sim = sim.scatter(1, owner[:, None], (e * own).sum(-1, keepdim=True))
+    return F.cross_entropy(sim / temperature, owner)
+
+
+class PlayerBatches:
+    """Batches of ``players`` distinct players times ``per_player`` distinct games.
+
+    Players are drawn in proportion to their game count, so a game is about as
+    likely to be in a batch as under the usual uniform shuffle; only the
+    grouping changes. Players with fewer than ``per_player`` games are left out.
+    Yields positions into the ``targets`` array.
+    """
+
+    def __init__(self, targets: np.ndarray, players: int, per_player: int, seed: int):
+        order = np.argsort(targets, kind="stable")
+        classes, starts, counts = np.unique(targets[order], return_index=True, return_counts=True)
+        keep = counts >= per_player
+        if keep.sum() < players:
+            raise ValueError(f"only {keep.sum()} players have {per_player} games")
+        self.order, self.starts, self.counts = order, starts[keep], counts[keep]
+        self.weights = self.counts / self.counts.sum()
+        self.players, self.per_player = players, per_player
+        self.rng = np.random.default_rng(seed)
+
+    def sample(self) -> np.ndarray:
+        chosen = self.rng.choice(len(self.counts), self.players, replace=False, p=self.weights)
+        picks = [
+            self.starts[c] + self.rng.choice(self.counts[c], self.per_player, replace=False)
+            for c in chosen
+        ]
+        return self.order[np.concatenate(picks)]
+
+
 def train_moveseq(cfg) -> Path:
     log = get_logger()
     device = resolve_device(cfg.dotted("train.device", "auto"))
@@ -96,6 +149,17 @@ def train_moveseq(cfg) -> Path:
     rows, val_rows = split_holdout(rows, cfg.dotted("train.val_games", 2048), seed)
 
     model = build_model(cfg, len(train_players)).to(device)
+    init = cfg.dotted("train.init_checkpoint", None)
+    if init is not None:
+        checkpoint = torch.load(
+            cfg.get_path("train.init_checkpoint"), map_location="cpu", weights_only=False
+        )
+        if checkpoint.get("model") != model.kwargs:
+            raise ValueError(
+                f"{init} was trained with {checkpoint.get('model')}, not {model.kwargs}"
+            )
+        model.load_state_dict(checkpoint["state"])
+        log.info("weights initialised from %s", init)
     max_moves, version = model.max_moves, model.exact_features
     log.info(
         "move-sequence model: %d parameters, %d games of %d players, %d held out",
@@ -159,6 +223,21 @@ def train_moveseq(cfg) -> Path:
 
     # ---- optimisation -------------------------------------------------------
     batch_size = cfg.dotted("train.batch_size", 128)
+    proto_players = cfg.dotted("train.proto.players", 0)
+    proto_games = cfg.dotted("train.proto.games_per_player", 4)
+    proto_temperature = cfg.dotted("train.proto.temperature", 0.05)
+    arcface_weight = cfg.dotted("train.proto.arcface_weight", 1.0) if proto_players else 1.0
+    sampler = None
+    if proto_players:
+        batch_size = proto_players * proto_games
+        sampler = PlayerBatches(classes[player[rows]], proto_players, proto_games, seed)
+        log.info(
+            "prototype loss: %d players x %d games, temperature %g, ArcFace weight %g",
+            proto_players,
+            proto_games,
+            proto_temperature,
+            arcface_weight,
+        )
     epochs = cfg.dotted("train.epochs", 12)
     steps_per_epoch = len(rows) // batch_size
     if steps_per_epoch == 0:
@@ -196,7 +275,10 @@ def train_moveseq(cfg) -> Path:
         started = time.time()
         running = 0.0
         for i in range(steps_per_epoch):
-            index = order[i * batch_size : (i + 1) * batch_size]
+            if sampler is None:
+                index = order[i * batch_size : (i + 1) * batch_size]
+            else:
+                index = torch.from_numpy(sampler.sample()).to(device)
             batch_moves = moves[index].long()
             length = int((batch_moves != PAD).sum(1).max())
             batch_moves = batch_moves[:, :length]
@@ -208,7 +290,11 @@ def train_moveseq(cfg) -> Path:
                 embeddings = model.encode(
                     batch_moves, black[index], handicap[index], batch_features, d4
                 )
-            loss = criterion(model.logits(embeddings, target[index]), target[index])
+            loss = arcface_weight * criterion(
+                model.logits(embeddings, target[index]), target[index]
+            )
+            if sampler is not None:
+                loss = loss + prototype_loss(embeddings, proto_games, proto_temperature)
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             if grad_clip:
