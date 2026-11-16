@@ -31,6 +31,9 @@ train:
   lr_schedule: cosine
   min_lr_factor: 0.02
   grad_clip: 1.0
+  # Exponential moving average of the weights (e.g. 0.999); the per-epoch
+  # scores and the checkpoints then use the average. null = off.
+  ema_decay: null
   amp: true
   # Random board symmetry per game. Hurt the CNN; untested here.
   d4: false
