@@ -144,6 +144,33 @@ python -m gowho.cli moveseq-train --config configs/moveseq.yaml --set run.name=<
 | `train.init_checkpoint` | — | 從這個 checkpoint 的權重開始（模型設定須相同），用於微調 |
 | `train.proto.players` | `0` | 原型 loss（GE2E 式）：每批 players 人 × `games_per_player` 盤，每盤對批內各人平均（自己的用 leave-one-out）做 cosine softmax（`temperature`），再加 `arcface_weight` × ArcFace；`0` 為關閉。`sampling: games` 玩家依盤數比例抽、`players` 每位玩家機率相同；`loss_weight: 0` 只保留分組抽樣（純 ArcFace） |
 | `eval.shrinkage`／`hubness_weight`／`hubness_k` | `10`／`0.5`／`30` | 同色原型的收縮量與 hubness 懲罰 |
+| `train.extra_players` | `0` | 從 `train.extra_store` 加入的外部玩家數（整數，或 `all`），每人多一個 ArcFace 類別；`train.extra_seed` 決定抽哪些人（預設同 `seed`）。只加進訓練，holdout 與評分集不變 |
+
+## 外部棋譜（野狐）
+
+[featurecat/go-dataset](https://github.com/featurecat/go-dataset) 有 2,110 萬盤野狐棋譜（2012～2019），SGF 帶雙方暱稱，可以當作額外的訓練玩家。依據與判斷規則見 [#36](https://github.com/ShawnChiu/ai-cup-gowho/issues/36)，和比賽資料的差距見 [data.md](data.md#外部棋譜野狐)。需要 7-Zip（`7z`）。
+
+```bash
+python scripts/download_fox.py --ranks 1k 1d 2d 3d 4d 5d 6d --out data/external/fox   # 約 3.8 GB，可重跑續傳
+python -m gowho.cli build-external --config configs/fox.yaml                         # → data/processed/fox/
+python -m gowho.cli moveseq-train --config configs/moveseq.yaml --set run.name=<名稱> --set train.extra_players=6807
+```
+
+`build-external` 會：
+
+- 只留 19 路、`HA` ≤ 1、黑先、沒有擺子、≥ 100 手的棋；同一盤出現在兩個段位資料夾只算一次
+- 用前 60 手比對比賽資料：和**官方考卷**或 **val、test split** 重複的棋，雙方暱稱整個丟掉；和 **train split** 重複的，丟掉比賽那一方的暱稱（已經是類別），並記下對應的 `player_idx`
+- 暱稱有亂碼（`?`、U+FFFD）時要留下 ≥ 2 個正常字，空名稱丟掉；≥ 20 盤才算一位玩家，每人最多隨機留 300 盤
+
+輸出在 `external.out_dir`：store 本體（格式同 `data/processed/train`，`player_id` 是 `fox:<暱稱>`、`rank` 是野狐段位字串、多一欄 `date`）、`report.json`（各步驟盤數、重複數、`HD` 對 `HA` 與段位對照表）、`matched_names.csv`（被丟掉的暱稱與原因）。比賽資料來自幽玄之間（2021～2023），`report.json` 的 `matches` 應該全是 0；**`matches.official_test_games` 不是 0 就先停下來查原因，再決定要不要訓練。**
+
+| 設定 | 預設 | 說明 |
+|---|---|---|
+| `external.sources` | `[data/external/fox]` | 放 `.7z`／`.7z.001` 或 `.sgf` 的資料夾 |
+| `external.tests_dir` | `data/raw_tests_20261108_extract/tests` | 官方考卷；必填，`null` 會跳過檢查（只給測試用） |
+| `external.sevenzip` | `7z` | 7-Zip 執行檔；Windows 例如 `C:/Program Files/7-Zip/7z.exe` |
+| `external.min_games`／`max_games_per_player`／`max_players` | `20`／`300`／`null` | 玩家門檻、每人上限、玩家數上限（隨機抽，`external.seed`） |
+| `external.match_moves` | `60` | 用前幾手比對比賽資料 |
 
 ## Ensemble 與提交檔（純 CPU）
 
