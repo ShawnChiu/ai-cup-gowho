@@ -311,6 +311,21 @@ def test_tar_archives_give_the_same_games_as_loose_files(world, tmp_path):
     assert sorted(g for _, g in packed) == loose
 
 
+def test_tar_stream_does_not_keep_every_header(world, tmp_path, monkeypatch):
+    # The real archive holds tens of millions of files; caching their headers
+    # ran a full build out of memory.
+    archive = tmp_path / "sgfs-by-date.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        for path in sorted((world["sources"][0] / "1d").glob("*.sgf")):
+            tar.add(path, arcname=f"sgfs-by-date/2020/01/02/{path.name}")
+    opened, real_open = [], tarfile.open
+    monkeypatch.setattr(
+        tarfile, "open", lambda *a, **k: opened.append(real_open(*a, **k)) or opened[-1]
+    )
+    assert len(list(iter_games([archive]))) > 1
+    assert len(opened[0].members) <= 1
+
+
 def test_prefix_name_filter_and_rank_floor(world, tmp_path):
     _build(
         world, tmp_path / "ogs", max_games_per_player=None, id_prefix="ogs", exclude_names="^ALI"
