@@ -1,0 +1,24 @@
+inherits: local_eval.yaml
+
+# OGS (online-go.com) games, za3k.com/ogs 2025 dump (distributed with OGS's
+# permission for research; cite the source, do not redistribute), as extra
+# training identities for `moveseq-train --set train.extra_players=N`.
+# Download sgfs-by-date.tar.gz into data/external/ogs, then `build-external`.
+external:
+  # The .tar.gz is streamed once; one SGF per file, labelled by year.
+  sources: [data/external/ogs/sgfs-by-date-2025.tar.gz]
+  out_dir: data/processed/ogs
+  tests_dir: data/raw_tests_20261108_extract/tests
+  sevenzip: 7z
+  id_prefix: ogs
+  # Bot accounts are not human players.
+  exclude_names: "bot|katago|leela|gnugo|fuego|pachi|kata"
+  # Median rank of a player's games: 5k or stronger, like the Fox build.
+  min_rank: -5
+  min_moves: 100
+  min_games: 20
+  max_games_per_player: 300
+  max_players: null
+  min_intact_chars: 2
+  match_moves: 60
+  seed: 0

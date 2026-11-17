@@ -44,6 +44,7 @@ import hashlib
 import json
 import re
 import subprocess
+import tarfile
 import tempfile
 from array import array
 from collections import Counter
@@ -176,6 +177,26 @@ def parse_fox_sgf(data: bytes) -> FoxGame:
     )
 
 
+_RANK = re.compile(r"(\d+)\s*([kdp]|段|级|級)", re.I)
+
+
+def rank_level(rank: str) -> float:
+    """``'5k'`` -> -5, ``'1d'`` / ``'1段'`` -> 1, ``'3p'`` -> 10; NaN if unreadable.
+
+    Kyu ranks are negative and dan ranks positive, so ``level >= -5`` means 5k
+    or stronger. Professional ranks count as 10 (above every amateur dan).
+    """
+    found = _RANK.search(rank or "")
+    if not found:
+        return float("nan")
+    value, unit = int(found.group(1)), found.group(2).lower()
+    if unit in ("k", "级", "級"):
+        return float(-value)
+    if unit == "p":
+        return 10.0
+    return float(value)
+
+
 def intact_chars(name: str) -> int:
     """Characters of ``name`` that survived the decode."""
     return sum(1 for ch in name if ch not in _BROKEN)
@@ -236,8 +257,28 @@ def _archive_chunks(path: Path, sevenzip: str, chunk_size: int = 1 << 24) -> Ite
             raise RuntimeError(f"{sevenzip} failed on {path}: {message}")
 
 
+_TAR_SUFFIXES = (".tar", ".tar.gz", ".tgz")
+
+
+def _tar_games(path: Path) -> Iterator[tuple[str, bytes]]:
+    """``(top folder, SGF bytes)`` of every ``.sgf`` in a tar archive, streamed in one pass.
+
+    OGS's ``sgfs-by-date.tar.gz`` holds one SGF per file under
+    ``sgfs-by-date/<year>/<month>/<day>/``; the label is the year.
+    """
+    with tarfile.open(path, mode="r|*") as tar:
+        for member in tar:
+            if not member.isfile() or not member.name.endswith(".sgf"):
+                continue
+            parts = member.name.split("/")
+            label = parts[1] if len(parts) > 2 else path.name.split(".t")[0]
+            handle = tar.extractfile(member)
+            if handle is not None:
+                yield label, handle.read()
+
+
 def archives_in(source: Path) -> list[Path]:
-    """The ``.7z`` archives and loose ``.sgf`` files of ``source``, in a fixed order.
+    """The ``.7z`` / tar archives and loose ``.sgf`` files of ``source``, in a fixed order.
 
     A multi-volume archive is opened at its ``.7z.001`` part; 7-Zip reads the
     rest itself.
@@ -247,7 +288,8 @@ def archives_in(source: Path) -> list[Path]:
     found = [
         p
         for p in source.rglob("*")
-        if p.is_file() and (p.name.endswith((".7z", ".7z.001")) or p.suffix == ".sgf")
+        if p.is_file()
+        and (p.name.endswith((".7z", ".7z.001", *_TAR_SUFFIXES)) or p.suffix == ".sgf")
     ]
     return sorted(found)
 
@@ -258,6 +300,9 @@ def iter_games(sources: list[Path], sevenzip: str = "7z") -> Iterator[tuple[str,
         for path in archives_in(source):
             if path.suffix == ".sgf":
                 yield path.stem, path.read_bytes()
+                continue
+            if path.name.endswith(_TAR_SUFFIXES):
+                yield from _tar_games(path)
                 continue
             label = path.name.split(".7z")[0]
             for game in _split_games(_archive_chunks(path, sevenzip)):
@@ -332,6 +377,9 @@ def build_external_store(
     seed: int = 0,
     sevenzip: str = "7z",
     log_every: int = 1_000_000,
+    id_prefix: str = "fox",
+    exclude_names: str | None = None,
+    min_rank: float | None = None,
 ) -> dict:
     """Pack Fox games into a store of extra identities; return the build report.
 
@@ -340,6 +388,15 @@ def build_external_store(
     ``splits`` drive the overlap rules of the module docstring; ``tests_dir``
     holds the official ``player_identification_*.csv`` files. Passing None
     skips that check, which only tests should do.
+
+    ``id_prefix`` starts every ``player_id`` (``fox:<name>``, ``ogs:<name>``).
+    ``exclude_names`` is a case-insensitive regex; a nickname it matches
+    anywhere (e.g. bots: ``bot|katago``) is dropped. With ``min_rank`` (see
+    :func:`rank_level`; -5 is 5k) a nickname is kept only if the median rank
+    of its kept records is at least that, unreadable ranks ignored.
+
+    Games that are not 19x19 are counted and then forgotten before anything
+    else is stored, which keeps a dump with many small-board games in RAM.
     """
     log = get_logger()
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -365,6 +422,9 @@ def build_external_store(
             if not len(game.moves):
                 skipped["no_moves"] += 1
                 continue
+            if game.size != BOARD_SIZE:
+                skipped["not_19x19"] += 1
+                continue
             black.append(names(game.black))
             white.append(names(game.white))
             black_rank.append(ranks(game.black_rank))
@@ -376,7 +436,7 @@ def build_external_store(
             prefix.append(game_key(game.moves, match_moves))
             full.append(game_key(game.moves, len(game.moves)))
             if not game.usable:
-                skipped["not_19x19" if game.size != BOARD_SIZE else "handicap_or_setup"] += 1
+                skipped["handicap_or_setup"] += 1
             elif len(game.moves) < min_moves:
                 skipped["short"] += 1
             else:
@@ -469,6 +529,11 @@ def build_external_store(
 
     # ---- records of eligible names -----------------------------------------
     valid = np.array([name_is_usable(v, min_intact_chars) for v in names.values], dtype=bool)
+    excluded = np.zeros(len(names.values), dtype=bool)
+    if exclude_names:
+        pattern = re.compile(exclude_names, re.I)
+        excluded = np.array([bool(pattern.search(v)) for v in names.values], dtype=bool)
+        valid &= ~excluded
     keep_game = usable & first & (black_a != white_a)
     games = np.flatnonzero(keep_game)
     rec_game = np.concatenate([games, games])
@@ -476,6 +541,19 @@ def build_external_store(
     rec_black = np.repeat([True, False], len(games))
     ok = valid[rec_name] & (severity[rec_name] == 0)
     rec_game, rec_name, rec_black = rec_game[ok], rec_name[ok], rec_black[ok]
+    below_rank = 0
+    if min_rank is not None and len(rec_name):
+        levels = np.array([rank_level(v) for v in ranks.values], dtype=np.float64)
+        rec_rank = np.where(
+            rec_black,
+            np.frombuffer(black_rank, np.int32)[rec_game],
+            np.frombuffer(white_rank, np.int32)[rec_game],
+        )
+        median = pd.Series(levels[rec_rank]).groupby(rec_name).median()
+        strong = median.index[median.to_numpy() >= min_rank].to_numpy()
+        below_rank = int(len(median) - len(strong))
+        keep = np.isin(rec_name, strong)
+        rec_game, rec_name, rec_black = rec_game[keep], rec_name[keep], rec_black[keep]
     counts = np.bincount(rec_name, minlength=len(names.values))
     eligible = np.flatnonzero(counts >= min_games)
     rng = np.random.default_rng(seed)
@@ -495,7 +573,7 @@ def build_external_store(
         rec_game, rec_name, rec_black = rec_game[capped], rec_name[capped], rec_black[capped]
 
     player_ids = np.array(
-        [f"fox:{names.values[i]}" for i in range(len(names.values))], dtype=object
+        [f"{id_prefix}:{names.values[i]}" for i in range(len(names.values))], dtype=object
     )
     kept_names = np.unique(rec_name)
     by_id = np.argsort(player_ids[kept_names], kind="stable")
@@ -556,6 +634,8 @@ def build_external_store(
     report.update(
         names_seen=len(names.values),
         names_unusable=int((~valid).sum()),
+        names_excluded=int(excluded.sum()),
+        names_below_rank=below_rank,
         names_dropped={REASONS[c]: int((severity == c).sum()) for c in REASONS},
         players=len(kept_names),
         records=len(rec_game),
@@ -569,6 +649,9 @@ def build_external_store(
             "min_intact_chars": min_intact_chars,
             "match_moves": match_moves,
             "seed": seed,
+            "id_prefix": id_prefix,
+            "exclude_names": exclude_names,
+            "min_rank": min_rank,
         },
     )
     (out_dir / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2))

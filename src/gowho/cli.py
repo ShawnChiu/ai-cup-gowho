@@ -66,7 +66,9 @@ def cmd_build_external(cfg) -> None:
     sources = [resolve(path) for path in cfg.dotted("external.sources")]
     missing = [str(path) for path in sources if not path.exists()]
     if missing:
-        raise SystemExit(f"external.sources not found: {missing}; see scripts/download_fox.py")
+        raise SystemExit(
+            f"external.sources not found: {missing}; download them first (docs/commands.md)"
+        )
     tests_dir = None
     if cfg.dotted("external.tests_dir", None) is not None:
         tests_dir = cfg.get_path("external.tests_dir")
@@ -88,6 +90,9 @@ def cmd_build_external(cfg) -> None:
         match_moves=cfg.dotted("external.match_moves", 60),
         seed=cfg.dotted("external.seed", 0),
         sevenzip=cfg.dotted("external.sevenzip", "7z"),
+        id_prefix=cfg.dotted("external.id_prefix", "fox"),
+        exclude_names=cfg.dotted("external.exclude_names", None),
+        min_rank=cfg.dotted("external.min_rank", None),
     )
     get_logger().info("build report:\n%s", json.dumps(report, ensure_ascii=False, indent=2))
 

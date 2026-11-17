@@ -146,29 +146,33 @@ python -m gowho.cli moveseq-train --config configs/moveseq.yaml --set run.name=<
 | `eval.shrinkage`／`hubness_weight`／`hubness_k` | `10`／`0.5`／`30` | 同色原型的收縮量與 hubness 懲罰 |
 | `train.extra_players` | `0` | 從 `train.extra_store` 加入的外部玩家數（整數，或 `all`），每人多一個 ArcFace 類別；`train.extra_seed` 決定抽哪些人（預設同 `seed`）。只加進訓練，holdout 與評分集不變 |
 
-## 外部棋譜（野狐）
+## 外部棋譜（OGS）
 
-[featurecat/go-dataset](https://github.com/featurecat/go-dataset) 有 2,110 萬盤野狐棋譜（2012～2019），SGF 帶雙方暱稱，可以當作額外的訓練玩家。依據與判斷規則見 [#36](https://github.com/ShawnChiu/ai-cup-gowho/issues/36)，和比賽資料的差距見 [data.md](data.md#外部棋譜野狐)。需要 7-Zip（`7z`）。
+[za3k.com/ogs](https://za3k.com/ogs/) 有 OGS（online-go.com）全站棋譜（2025 版 5,600 萬盤，2013～2025-05），經 OGS 許可轉發、OGS 表示可用於研究；使用時註明出處、不再散布。SGF 帶雙方暱稱，可以當作額外的訓練玩家。依據與判斷規則見 [#39](https://github.com/ShawnChiu/ai-cup-gowho/issues/39)。
 
 ```bash
-python scripts/download_fox.py --ranks 1k 1d 2d 3d 4d 5d 6d --out data/external/fox   # 約 3.8 GB，可重跑續傳
-python -m gowho.cli build-external --config configs/fox.yaml                         # → data/processed/fox/
+curl -L -C - -o data/external/ogs/sgfs-by-date-2025.tar.gz https://za3k.com/ogs/ogs_games_2013_to_2025-05/sgfs-by-date.tar.gz   # 13 GB，可續傳
+python -m gowho.cli build-external --config configs/ogs.yaml                         # → data/processed/ogs/
 python -m gowho.cli moveseq-train --config configs/moveseq.yaml --set run.name=<名稱> --set train.extra_players=6807
 ```
 
 `build-external` 會：
 
-- 只留 19 路、`HA` ≤ 1、黑先、沒有擺子、≥ 100 手的棋；同一盤出現在兩個段位資料夾只算一次
+- 來源可以是 `.7z`／`.7z.001`、`.tar`／`.tar.gz`（串流讀一次，標籤是年份資料夾）或散的 `.sgf`
+- 只留 19 路、`HA` ≤ 1、黑先、沒有擺子、≥ 100 手的棋（遇到 pass 就截斷）；非 19 路的棋只計數、不進記憶體；完全相同的棋只算一次
 - 用前 60 手比對比賽資料：和**官方考卷**或 **val、test split** 重複的棋，雙方暱稱整個丟掉；和 **train split** 重複的，丟掉比賽那一方的暱稱（已經是類別），並記下對應的 `player_idx`
+- 暱稱符合 `external.exclude_names`（不分大小寫的 regex，例如 bot）就丟掉；有 `external.min_rank` 時，玩家各盤段位的中位數要達到門檻（`-5` = 5 級，`1` = 1 段）
 - 暱稱有亂碼（`?`、U+FFFD）時要留下 ≥ 2 個正常字，空名稱丟掉；≥ 20 盤才算一位玩家，每人最多隨機留 300 盤
 
-輸出在 `external.out_dir`：store 本體（格式同 `data/processed/train`，`player_id` 是 `fox:<暱稱>`、`rank` 是野狐段位字串、多一欄 `date`）、`report.json`（各步驟盤數、重複數、`HD` 對 `HA` 與段位對照表）、`matched_names.csv`（被丟掉的暱稱與原因）。比賽資料來自幽玄之間（2021～2023），`report.json` 的 `matches` 應該全是 0；**`matches.official_test_games` 不是 0 就先停下來查原因，再決定要不要訓練。**
+輸出在 `external.out_dir`：store 本體（格式同 `data/processed/train`，`player_id` 是 `<id_prefix>:<暱稱>`、`rank` 是原始段位字串、多一欄 `date`）、`report.json`（各步驟盤數、重複數、`HD` 對 `HA` 與段位對照表）、`matched_names.csv`（被丟掉的暱稱與原因）。**`matches.official_test_games` 不是 0 就先停下來查原因，再決定要不要訓練。**
 
 | 設定 | 預設 | 說明 |
 |---|---|---|
-| `external.sources` | `[data/external/fox]` | 放 `.7z`／`.7z.001` 或 `.sgf` 的資料夾 |
+| `external.sources` | — | 放壓縮檔或 `.sgf` 的資料夾或單一檔案 |
 | `external.tests_dir` | `data/raw_tests_20261108_extract/tests` | 官方考卷；必填，`null` 會跳過檢查（只給測試用） |
-| `external.sevenzip` | `7z` | 7-Zip 執行檔；Windows 例如 `C:/Program Files/7-Zip/7z.exe` |
+| `external.sevenzip` | `7z` | 讀 `.7z` 用的 7-Zip 執行檔 |
+| `external.id_prefix` | `fox` | `player_id` 前綴 |
+| `external.exclude_names`／`min_rank` | `null`／`null` | 排除的暱稱 regex、段位中位數下限 |
 | `external.min_games`／`max_games_per_player`／`max_players` | `20`／`300`／`null` | 玩家門檻、每人上限、玩家數上限（隨機抽，`external.seed`） |
 | `external.match_moves` | `60` | 用前幾手比對比賽資料 |
 
