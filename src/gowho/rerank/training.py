@@ -1,0 +1,280 @@
+"""Train the reranker on training players only.
+
+An *episode* is a handful of training players that the frozen encoder finds
+alike: an anchor and players drawn from its nearest neighbours by prototype
+cosine. Each player gets a 10-game gallery and a disjoint 1--5 game question,
+mirroring the official layout. Every question is scored against every gallery
+of its episode and the loss is cross-entropy towards its own player, so the
+negatives are the hard ones a top-20 rerank has to separate.
+
+The encoder stays frozen, so a step runs it forward only on the episode's
+games and needs no stored tokens.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+import torch
+from torch import nn
+
+from ..data import GameStore
+from ..models.training import lr_factor
+from ..moveseq.features import store_features
+from ..moveseq.inference import embed_games, load_checkpoint
+from ..moveseq.model import pad_games
+from ..splits import load_splits
+from ..utils.device import resolve_device
+from ..utils.logging import get_logger
+from .model import MODEL_KEYS, RerankModel, pad_tokens
+from .tokens import own_move_tokens
+
+
+@dataclass
+class Episode:
+    players: np.ndarray
+    gallery_rows: np.ndarray  # (players, gallery_size) store rows
+    query_rows: list[np.ndarray]
+
+
+class EpisodeSampler:
+    """Draw episodes of mutually similar players with disjoint gallery/question games."""
+
+    def __init__(
+        self,
+        player_rows: list[np.ndarray],
+        neighbours: np.ndarray,
+        *,
+        players_per_episode: int = 16,
+        gallery_size: int = 10,
+        query_sizes: tuple[int, ...] = (1, 2, 3, 5),
+        seed: int = 0,
+    ) -> None:
+        need = gallery_size + max(query_sizes)
+        short = [i for i, rows in enumerate(player_rows) if len(rows) < need]
+        if short:
+            raise ValueError(f"{len(short)} players have fewer than {need} games")
+        if neighbours.shape[1] < players_per_episode - 1:
+            raise ValueError("fewer neighbours than players_per_episode - 1")
+        self.player_rows = player_rows
+        self.neighbours = neighbours
+        self.players_per_episode = players_per_episode
+        self.gallery_size = gallery_size
+        self.query_sizes = np.asarray(query_sizes)
+        self.rng = np.random.default_rng(seed)
+
+    def sample(self) -> Episode:
+        rng = self.rng
+        anchor = int(rng.integers(len(self.player_rows)))
+        others = rng.choice(self.neighbours[anchor], self.players_per_episode - 1, replace=False)
+        players = np.concatenate([[anchor], others]).astype(np.int64)
+        gallery, queries = [], []
+        for p in players:
+            n_query = int(rng.choice(self.query_sizes))
+            rows = rng.choice(self.player_rows[p], self.gallery_size + n_query, replace=False)
+            gallery.append(rows[: self.gallery_size])
+            queries.append(rows[self.gallery_size :])
+        return Episode(players, np.stack(gallery), queries)
+
+
+def nearest_players(prototypes: np.ndarray, k: int, device: torch.device) -> np.ndarray:
+    """``(n, k)`` indices of each prototype's ``k`` most cosine-similar others."""
+    x = torch.as_tensor(prototypes, dtype=torch.float32, device=device)
+    x = nn.functional.normalize(x, dim=1)
+    out = []
+    for start in range(0, len(x), 1024):
+        sim = x[start : start + 1024] @ x.T
+        sim[torch.arange(len(sim)), torch.arange(start, start + len(sim))] = -2.0
+        out.append(sim.topk(k, dim=1).indices.cpu().numpy())
+    return np.concatenate(out)
+
+
+def build_reranker(cfg, in_dim: int) -> RerankModel:
+    section = dict(cfg.dotted("rerank", {}))
+    section.pop("encoder", None)
+    unknown = set(section) - set(MODEL_KEYS)
+    if unknown:
+        raise ValueError(f"unknown rerank settings: {sorted(unknown)}")
+    section.pop("in_dim", None)
+    return RerankModel(in_dim, **section)
+
+
+def save_reranker(path: Path, model: RerankModel, extra: dict | None = None) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {"kind": "rerank", "state": model.state_dict(), "model": model.kwargs}
+    payload.update(extra or {})
+    torch.save(payload, path)
+
+
+def load_reranker(path: str | Path, device: torch.device) -> RerankModel:
+    checkpoint = torch.load(Path(path), map_location="cpu", weights_only=False)
+    kwargs = dict(checkpoint["model"])
+    model = RerankModel(kwargs.pop("in_dim"), **kwargs)
+    model.load_state_dict(checkpoint["state"])
+    return model.to(device).eval()
+
+
+def train_reranker(cfg) -> Path:
+    log = get_logger()
+    device = resolve_device(cfg.dotted("train.device", "auto"))
+    seed = cfg.dotted("seed", 0)
+    encoder = load_checkpoint(cfg.get_path("rerank.encoder"), device)
+    for p in encoder.parameters():
+        p.requires_grad_(False)
+    max_moves, version = encoder.max_moves, encoder.exact_features
+
+    store = GameStore.open(cfg.get_path("data.store_dir"))
+    meta = store.meta
+    splits = load_splits(cfg.get_path("split.path"))
+    train_players = np.sort(splits.loc[splits["split"] == "train", "player_idx"].to_numpy())
+    gallery_size = cfg.dotted("train.gallery_size", 10)
+    query_sizes = tuple(cfg.dotted("train.query_sizes", [1, 2, 3, 5]))
+    by_player = store.player_indices()
+    need = gallery_size + max(query_sizes)
+    players = [p for p in train_players if len(by_player.get(int(p), ())) >= need]
+    player_rows = [by_player[int(p)] for p in players]
+    rows = np.sort(np.concatenate(player_rows))
+    log.info(
+        "reranker: %d of %d training players have >= %d games (%d games)",
+        len(players),
+        len(train_players),
+        need,
+        len(rows),
+    )
+
+    all_moves, offsets = np.asarray(store._moves), store.offsets
+    is_black = (meta["color"] == "B").to_numpy()
+    is_handicap = (meta["hd"] == 1).to_numpy()
+    features = None
+    if version:
+        started = time.time()
+        cache = None
+        if cfg.dotted("train.feature_cache", None) is not None:
+            path = cfg.get_path("train.feature_cache")
+            cache = path.with_name(f"{path.stem}_v{version}.npy")
+        features = store_features(store, rows, version, max_moves, cache)
+        log.info("exact move features v%d ready in %.0fs", version, time.time() - started)
+
+    def batch(game_rows: np.ndarray):
+        moves = pad_games([all_moves[offsets[i] : offsets[i + 1]] for i in game_rows], max_moves)
+        f = None
+        if features is not None:
+            f = np.asarray(features[np.searchsorted(rows, game_rows)])
+        return moves, is_black[game_rows], is_handicap[game_rows], f
+
+    embed_batch = cfg.dotted("train.embedding_batch_size", 256)
+    amp = cfg.dotted("train.amp", True)
+
+    # ---- hard negatives: neighbours by frozen-encoder prototype -------------
+    started = time.time()
+    rng = np.random.default_rng(seed)
+    proto_games = cfg.dotted("train.proto_games", 20)
+    proto_rows = [rng.choice(r, min(proto_games, len(r)), replace=False) for r in player_rows]
+    flat = np.concatenate(proto_rows)
+    emb = embed_games(encoder, *batch(flat), batch_size=embed_batch, amp=amp)
+    emb /= np.linalg.norm(emb, axis=1, keepdims=True).clip(1e-12)
+    owner = np.repeat(np.arange(len(players)), [len(r) for r in proto_rows])
+    prototypes = np.zeros((len(players), emb.shape[1]), np.float32)
+    np.add.at(prototypes, owner, emb)
+    n_neighbours = min(cfg.dotted("train.neighbours", 50), len(players) - 1)
+    neighbours = nearest_players(prototypes, n_neighbours, device)
+    log.info("prototype neighbours (k=%d) ready in %.0fs", n_neighbours, time.time() - started)
+
+    sampler = EpisodeSampler(
+        player_rows,
+        neighbours,
+        players_per_episode=cfg.dotted("train.players_per_episode", 16),
+        gallery_size=gallery_size,
+        query_sizes=query_sizes,
+        seed=seed,
+    )
+    model = build_reranker(cfg, encoder.embedding_dim).to(device)
+    log.info("reranker: %d parameters", sum(p.numel() for p in model.parameters()))
+
+    steps = cfg.dotted("train.steps", 20000)
+    max_minutes = cfg.dotted("train.max_minutes", None)
+    q_limit = cfg.dotted("train.query_tokens", 256)
+    g_limit = cfg.dotted("train.gallery_tokens", 1024)
+    optimizer = torch.optim.AdamW(
+        model.parameters(),
+        lr=cfg.dotted("train.learning_rate", 3e-4),
+        weight_decay=cfg.dotted("train.weight_decay", 0.01),
+    )
+    scheduler = torch.optim.lr_scheduler.LambdaLR(
+        optimizer,
+        lambda step: lr_factor(
+            step,
+            warmup=cfg.dotted("train.warmup_steps", 500),
+            total=steps,
+            schedule=cfg.dotted("train.lr_schedule", "cosine"),
+            min_factor=cfg.dotted("train.min_lr_factor", 0.02),
+        ),
+    )
+    use_amp = amp and device.type == "cuda"
+    grad_clip = cfg.dotted("train.grad_clip", 1.0)
+    log_every = cfg.dotted("train.log_every", 100)
+    checkpoint_every = cfg.dotted("train.checkpoint_every_steps", None)
+    checkpoint_dir = cfg.get_path("train.checkpoint_dir", "runs/rerank/checkpoints")
+    generator = torch.Generator()
+    generator.manual_seed(seed)
+    criterion = nn.CrossEntropyLoss()
+
+    started = time.time()
+    running_loss = running_acc = 0.0
+    step = 0
+    for step in range(1, steps + 1):
+        episode = sampler.sample()
+        n_gallery = episode.gallery_rows.size
+        game_rows = np.concatenate([episode.gallery_rows.ravel(), *episode.query_rows])
+        tokens = own_move_tokens(encoder, *batch(game_rows), batch_size=embed_batch, amp=amp)
+        per = sampler.gallery_size
+        g_sets = [torch.cat(tokens[i * per : (i + 1) * per]) for i in range(len(episode.players))]
+        q_sets, at = [], n_gallery
+        for q in episode.query_rows:
+            q_sets.append(torch.cat(tokens[at : at + len(q)]))
+            at += len(q)
+        q, q_mask = pad_tokens(q_sets, q_limit, generator)
+        g, g_mask = pad_tokens(g_sets, g_limit, generator)
+        model.train()
+        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
+            logits = model.grid(q.float(), q_mask, g.float(), g_mask)
+        target = torch.arange(len(logits), device=device)
+        loss = criterion(logits, target)
+        optimizer.zero_grad(set_to_none=True)
+        loss.backward()
+        if grad_clip:
+            nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+        optimizer.step()
+        scheduler.step()
+        acc = float((logits.argmax(1) == target).float().mean())
+        first = step == 1
+        running_loss = loss.item() if first else 0.98 * running_loss + 0.02 * loss.item()
+        running_acc = acc if first else 0.98 * running_acc + 0.02 * acc
+        elapsed = (time.time() - started) / 60
+        if log_every and step % log_every == 0:
+            log.info(
+                "step %d/%d loss %.3f episode top1 %.3f lr %.2e %.1f min",
+                step,
+                steps,
+                running_loss,
+                running_acc,
+                scheduler.get_last_lr()[0],
+                elapsed,
+            )
+        if checkpoint_every and step % checkpoint_every == 0 and step != steps:
+            save_reranker(checkpoint_dir / f"step_{step:06d}.pt", model, {"step": step})
+        if max_minutes is not None and elapsed >= max_minutes:
+            log.info("stopping at step %d: train.max_minutes=%s reached", step, max_minutes)
+            break
+
+    out = cfg.get_path("train.checkpoint", "runs/rerank/final.pt")
+    save_reranker(
+        out,
+        model,
+        {"step": step, "encoder": str(cfg.get_path("rerank.encoder")), "config": dict(cfg)},
+    )
+    log.info("checkpoint written to %s", out)
+    return out

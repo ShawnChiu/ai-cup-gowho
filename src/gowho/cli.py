@@ -618,6 +618,60 @@ def cmd_ensemble_submit(cfg) -> None:
     log.info("wrote %d rows to %s", len(sub), out)
 
 
+def cmd_rerank_train(cfg) -> None:
+    from .rerank.training import train_reranker
+
+    train_reranker(cfg)
+
+
+def cmd_rerank_score(cfg) -> None:
+    """Rerank the top of ``eval.base_scores`` on the mock set and save the reranker's scores."""
+    from .moveseq.evaluation import EvalGames
+    from .moveseq.inference import load_checkpoint
+    from .rerank.scoring import rerank_scores
+    from .rerank.training import load_reranker
+    from .utils.device import resolve_device
+
+    log = get_logger()
+    device = resolve_device(cfg.dotted("eval.device", "auto"))
+    split = cfg.dotted("eval.run_on", "val")
+    encoder = load_checkpoint(cfg.get_path("rerank.encoder"), device)
+    reranker = load_reranker(cfg.get_path("train.checkpoint"), device)
+    games = EvalGames.load(
+        LocalEvalSet.at(cfg.get_path("eval.out_dir"), split),
+        encoder.exact_features,
+        encoder.max_moves,
+    )
+    base_file = np.load(cfg.get_path("eval.base_scores"))
+    rows = {q: i for i, q in enumerate(base_file["question_ids"].astype(str))}
+    cols = {c: i for i, c in enumerate(base_file["candidate_ids"].astype(str))}
+    base = base_file["scores"][
+        np.ix_(
+            [rows[q] for q in games.question_ids.astype(str)],
+            [cols[c] for c in games.candidate_ids.astype(str)],
+        )
+    ]
+    scores = rerank_scores(
+        encoder,
+        reranker,
+        games,
+        base,
+        top_k=cfg.dotted("eval.top_k", 20),
+        batch_size=cfg.dotted("eval.embedding_batch_size", 128),
+    )
+    out = cfg.get_path("eval.scores_path")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    np.savez(
+        out,
+        scores=scores,
+        question_ids=games.question_ids.astype(str),
+        candidate_ids=games.candidate_ids.astype(str),
+    )
+    log.info(
+        "reranker scores [%s split, top %d] written to %s", split, cfg.dotted("eval.top_k", 20), out
+    )
+
+
 COMMANDS = {
     "build-dataset": cmd_build_dataset,
     "make-splits": cmd_make_splits,
@@ -631,9 +685,11 @@ COMMANDS = {
     "moveseq-eval": cmd_moveseq_eval,
     "ensemble-eval": cmd_ensemble_eval,
     "ensemble-submit": cmd_ensemble_submit,
+    "rerank-train": cmd_rerank_train,
+    "rerank-score": cmd_rerank_score,
 }
 
-TRAIN_COMMANDS = ("train", "moveseq-train")
+TRAIN_COMMANDS = ("train", "moveseq-train", "rerank-train")
 
 
 def main(argv: list[str] | None = None) -> int:

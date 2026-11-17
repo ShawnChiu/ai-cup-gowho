@@ -1,0 +1,53 @@
+inherits: local_eval.yaml
+
+# Top-20 reranker (src/gowho/rerank): a small cross-attention model over the
+# per-move vectors of a frozen move-sequence encoder.
+rerank:
+  encoder: runs/moveseq_s1/final.pt
+  dim: 128
+  layers: 2
+  heads: 4
+  ffn: 256
+  dropout: 0.1
+
+train:
+  device: auto
+  steps: 20000
+  # Stop early after this many minutes (null = run all steps).
+  max_minutes: null
+  # Players per episode: the anchor and its prototype neighbours.
+  players_per_episode: 16
+  neighbours: 50
+  proto_games: 20
+  gallery_size: 10
+  query_sizes: [1, 2, 3, 5]
+  # Random subset of own-move tokens per side during training.
+  query_tokens: 256
+  gallery_tokens: 1024
+  learning_rate: 0.0003
+  weight_decay: 0.01
+  warmup_steps: 500
+  lr_schedule: cosine
+  min_lr_factor: 0.02
+  grad_clip: 1.0
+  amp: true
+  embedding_batch_size: 256
+  log_every: 100
+  checkpoint_every_steps: 2000
+  # Exact features of every training game of the eligible players.
+  feature_cache: data/processed/rerank_features.npy
+  log_file: runs/rerank/train.log
+  checkpoint_dir: runs/rerank/checkpoints
+  checkpoint: runs/rerank/final.pt
+
+eval:
+  out_dir: data/interim/v2/eval_v2_big
+  device: auto
+  embedding_batch_size: 128
+  top_k: 20
+  # .npz with scores, question_ids, candidate_ids (as written by moveseq-eval).
+  base_scores: null
+  scores_path: null
+
+run:
+  name: rerank
