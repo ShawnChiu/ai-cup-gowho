@@ -219,7 +219,27 @@ class MoveSequenceModel(nn.Module):
         features: torch.Tensor | None = None,
         d4: torch.Tensor | None = None,
     ) -> torch.Tensor:
-        """Game embeddings ``(batch, dim)``.
+        """Game embeddings ``(batch, dim)``: the mean of :meth:`encode_tokens` over own moves.
+
+        Arguments as in :meth:`encode_tokens`.
+        """
+        hidden, own = self.encode_tokens(moves, black, handicap, features, d4)
+        weight = own.to(hidden.dtype)[..., None]
+        pooled = (hidden * weight).sum(1) / weight.sum(1).clamp_min(1)
+        return self.out_norm(pooled)
+
+    def encode_tokens(
+        self,
+        moves: torch.Tensor,
+        black: torch.Tensor,
+        handicap: torch.Tensor,
+        features: torch.Tensor | None = None,
+        d4: torch.Tensor | None = None,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Encoder outputs before pooling and which of them :meth:`encode` averages.
+
+        Returns ``(hidden, own)``: ``(batch, length, dim)`` and a ``(batch, length)``
+        bool mask of the identified player's real moves (minus dropped tokens).
 
         Args:
             moves: ``(batch, length)`` long, points 0..360 padded with :data:`PAD`.
@@ -262,9 +282,7 @@ class MoveSequenceModel(nn.Module):
         if self.training and self.token_dropout > 0:
             keep = valid & (torch.rand(batch, length, device=moves.device) > self.token_dropout)
         hidden = self.tf(x, src_key_padding_mask=~keep)
-        weight = (keep & mine).to(hidden.dtype)[..., None]
-        pooled = (hidden * weight).sum(1) / weight.sum(1).clamp_min(1)
-        return self.out_norm(pooled)
+        return hidden, keep & mine
 
     def logits(self, embeddings: torch.Tensor, targets: torch.Tensor | None = None) -> torch.Tensor:
         """ArcFace logits over the training players; the margin applies only with ``targets``."""
