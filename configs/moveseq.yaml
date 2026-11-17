@@ -48,6 +48,12 @@ train:
   feature_cache: data/processed/moveseq_features.npy
   # Set to an int to train on a random subset of games (smoke runs).
   limit_games: null
+  # External players (configs/fox.yaml, build-external) trained as extra
+  # ArcFace classes: an int drawn at random with extra_seed (null = seed), or
+  # all. 0 = off. Their exact features are cached inside extra_store.
+  extra_store: data/processed/fox
+  extra_players: 0
+  extra_seed: null
   # Start from these weights (same moveseq settings) instead of random ones.
   init_checkpoint: null
   # GE2E-style prototype loss: batches of `players` x `games_per_player`, each
