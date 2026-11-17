@@ -16,12 +16,18 @@ After every epoch the model is scored two ways, mirroring the CNN's logs:
 With ``train.ema_decay`` set, an exponential moving average of the weights is
 kept next to the trained ones; it is what the per-epoch scores measure and what
 the checkpoints hold.
+
+``train.extra_players`` adds that many players of ``train.extra_store`` (an
+external store from ``build-external``) as further ArcFace classes. Their games
+join the training set only: the holdout and the mock set are unchanged, so the
+scores stay comparable with a run without them.
 """
 
 from __future__ import annotations
 
 import copy
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -80,6 +86,49 @@ def _feature_cache(cfg, version: int) -> Path | None:
         return None
     path = cfg.get_path("train.feature_cache")
     return path.with_name(f"{path.stem}_v{version}.npy")
+
+
+@dataclass
+class ExtraGames:
+    """Games of external players, trained as classes after the competition's."""
+
+    store: GameStore
+    rows: np.ndarray
+    targets: np.ndarray
+    n_players: int
+
+
+def extra_games(cfg, first_class: int, seed: int) -> ExtraGames | None:
+    """``train.extra_players`` players of ``train.extra_store``, or None when it is 0.
+
+    The players are drawn at random with ``train.extra_seed`` (``seed`` when
+    unset); ``all`` takes every player of the store.
+    """
+    wanted = cfg.dotted("train.extra_players", 0)
+    if not wanted:
+        return None
+    store = GameStore.open(cfg.get_path("train.extra_store"))
+    player = store.meta["player_idx"].to_numpy()
+    available = np.unique(player)
+    if wanted == "all":
+        chosen = available
+    elif isinstance(wanted, int) and 0 < wanted <= len(available):
+        extra_seed = cfg.dotted("train.extra_seed", None)
+        rng = np.random.default_rng(seed if extra_seed is None else extra_seed)
+        chosen = np.sort(rng.choice(available, wanted, replace=False))
+    else:
+        raise ValueError(
+            f"train.extra_players must be 'all' or 1..{len(available)} "
+            f"({store.root} holds {len(available)} players), got {wanted!r}"
+        )
+    classes = np.full(int(player.max()) + 1, -1, dtype=np.int64)
+    classes[chosen] = first_class + np.arange(len(chosen))
+    rows = np.flatnonzero(classes[player] >= 0)
+    return ExtraGames(store, rows, classes[player[rows]], len(chosen))
+
+
+def _join(arrays: list[np.ndarray]) -> np.ndarray:
+    return arrays[0] if len(arrays) == 1 else np.concatenate(arrays)
 
 
 def prototype_loss(embeddings: torch.Tensor, per_player: int, temperature: float) -> torch.Tensor:
@@ -180,8 +229,10 @@ def train_moveseq(cfg) -> Path:
     if not len(rows):
         raise ValueError("train split contains no games")
     rows, val_rows = split_holdout(rows, cfg.dotted("train.val_games", 2048), seed)
+    extra = extra_games(cfg, len(train_players), seed)
+    n_classes = len(train_players) + (extra.n_players if extra is not None else 0)
 
-    model = build_model(cfg, len(train_players)).to(device)
+    model = build_model(cfg, n_classes).to(device)
     init = cfg.dotted("train.init_checkpoint", None)
     if init is not None:
         checkpoint = torch.load(
@@ -201,30 +252,61 @@ def train_moveseq(cfg) -> Path:
         len(train_players),
         len(val_rows),
     )
+    if extra is not None:
+        log.info(
+            "plus %d games of %d external players from %s",
+            len(extra.rows),
+            extra.n_players,
+            extra.store.root,
+        )
 
     # ---- training games, on the device -------------------------------------
-    all_moves, offsets = np.asarray(store._moves), store.offsets
-
-    def pack(game_rows: np.ndarray) -> np.ndarray:
+    def pack(source: GameStore, game_rows: np.ndarray) -> np.ndarray:
+        all_moves, offsets = np.asarray(source._moves), source.offsets
         return pad_games([all_moves[offsets[i] : offsets[i + 1]] for i in game_rows], max_moves)
 
-    is_black = (meta["color"] == "B").to_numpy()
-    if "hd" not in meta.columns:
-        raise SystemExit("the store has no hd column; rebuild it with build-dataset")
-    is_handicap = (meta["hd"] == 1).to_numpy()
-    moves = torch.from_numpy(pack(rows)).to(device)
-    black = torch.from_numpy(is_black[rows]).to(device)
-    handicap = torch.from_numpy(is_handicap[rows]).to(device)
-    target = torch.from_numpy(classes[player[rows]]).to(device)
-    val_moves = pack(val_rows)
+    def colour_and_handicap(source: GameStore) -> tuple[np.ndarray, np.ndarray]:
+        if "hd" not in source.meta.columns:
+            raise SystemExit(f"{source.root} has no hd column; rebuild it")
+        return (source.meta["color"] == "B").to_numpy(), (source.meta["hd"] == 1).to_numpy()
+
+    is_black, is_handicap = colour_and_handicap(store)
+    sources = [(store, rows, is_black[rows], is_handicap[rows], classes[player[rows]])]
+    if extra is not None:
+        extra_black, extra_handicap = colour_and_handicap(extra.store)
+        sources.append(
+            (
+                extra.store,
+                extra.rows,
+                extra_black[extra.rows],
+                extra_handicap[extra.rows],
+                extra.targets,
+            )
+        )
+    train_targets = _join([s[4] for s in sources])
+    n_train = len(train_targets)
+    moves = torch.from_numpy(_join([pack(s[0], s[1]) for s in sources])).to(device)
+    black = torch.from_numpy(_join([s[2] for s in sources])).to(device)
+    handicap = torch.from_numpy(_join([s[3] for s in sources])).to(device)
+    target = torch.from_numpy(train_targets).to(device)
+    val_moves = pack(store, val_rows)
     features = val_features = None
     if version:
         started = time.time()
         used = np.concatenate([rows, val_rows])
-        cached = store_features(store, used, version, max_moves, _feature_cache(cfg, version))
+        cache = _feature_cache(cfg, version)
+        cached = store_features(store, used, version, max_moves, cache)
         # Into host memory: a batch gathers 128 random games, and page faults on a
         # memmap would stall the GPU.
-        features = torch.from_numpy(np.ascontiguousarray(cached[: len(rows)]))
+        parts = [np.ascontiguousarray(cached[: len(rows)])]
+        if extra is not None:
+            extra_cache = None if cache is None else extra.store.root / cache.name
+            parts.append(
+                np.ascontiguousarray(
+                    store_features(extra.store, extra.rows, version, max_moves, extra_cache)
+                )
+            )
+        features = torch.from_numpy(_join(parts))
         val_features = np.ascontiguousarray(cached[len(rows) :])
         log.info("exact move features v%d ready in %.0fs", version, time.time() - started)
 
@@ -268,7 +350,7 @@ def train_moveseq(cfg) -> Path:
     if proto_players:
         batch_size = proto_players * proto_games
         sampler = PlayerBatches(
-            classes[player[rows]], proto_players, proto_games, seed, uniform=sampling == "players"
+            train_targets, proto_players, proto_games, seed, uniform=sampling == "players"
         )
         log.info(
             "player batches: %d players x %d games drawn by %s; prototype loss weight %g "
@@ -281,9 +363,9 @@ def train_moveseq(cfg) -> Path:
             arcface_weight,
         )
     epochs = cfg.dotted("train.epochs", 12)
-    steps_per_epoch = len(rows) // batch_size
+    steps_per_epoch = n_train // batch_size
     if steps_per_epoch == 0:
-        raise ValueError(f"{len(rows)} games do not fill one batch of {batch_size}")
+        raise ValueError(f"{n_train} games do not fill one batch of {batch_size}")
     total_steps = steps_per_epoch * epochs
     optimizer = torch.optim.AdamW(
         model.parameters(),
@@ -317,7 +399,7 @@ def train_moveseq(cfg) -> Path:
     step = 0
     for epoch in range(1, epochs + 1):
         model.train()
-        order = torch.randperm(len(rows), device=device, generator=generator)
+        order = torch.randperm(n_train, device=device, generator=generator)
         started = time.time()
         running = 0.0
         for i in range(steps_per_epoch):
