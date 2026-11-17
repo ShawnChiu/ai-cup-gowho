@@ -21,6 +21,7 @@ from gowho.moveseq.model import PAD, MoveSequenceModel, pad_games  # noqa: E402
 from gowho.moveseq.training import (  # noqa: E402
     PlayerBatches,
     WeightAverage,
+    extra_games,
     prototype_loss,
     train_moveseq,
 )
@@ -368,6 +369,63 @@ def test_prototype_finetune_starts_from_a_checkpoint(cfg, tmp_path):
     cfg["moveseq"]["dim"] = 32
     with pytest.raises(ValueError, match="was trained with"):
         train_moveseq(cfg)
+
+
+def _external_store(root, n_players=3, games_each=2):
+    """A store shaped like build-external's output."""
+    root.mkdir()
+    n = n_players * games_each
+    np.concatenate([_spread_game(g + 10) for g in range(n)]).tofile(root / "moves.u16")
+    (np.arange(n + 1, dtype=np.int64) * N_MOVES).tofile(root / "offsets.i64")
+    pd.DataFrame(
+        {
+            "player_id": [f"fox:p{g // games_each}" for g in range(n)],
+            "game_id": [f"1d:{g}" for g in range(n)],
+            "rank": ["3段"] * n,
+            "color": ["B" if g % 2 == 0 else "W" for g in range(n)],
+            "hd": [g % 2 for g in range(n)],
+            "n_moves": [N_MOVES] * n,
+            "player_idx": [g // games_each for g in range(n)],
+            "rank_idx": [-1] * n,
+        }
+    ).to_parquet(root / "meta.parquet", index=False)
+    return root
+
+
+def test_external_players_become_extra_classes(cfg, tmp_path):
+    cfg["train"].update(
+        {
+            "extra_store": str(_external_store(tmp_path / "fox")),
+            "extra_players": 2,
+            "extra_seed": 1,
+            "d4": False,
+        }
+    )
+    model = load_checkpoint(train_moveseq(cfg), torch.device("cpu"))
+    assert model.identity_head.weight.shape == (2 + 2, 16)
+    # The external games' features are cached next to their store.
+    assert (tmp_path / "fox" / "features_v1.npy").exists()
+    assert (tmp_path / "fox" / "features_v1.rows.npy").exists()
+
+    cfg["train"]["extra_players"] = "all"
+    model = load_checkpoint(train_moveseq(cfg), torch.device("cpu"))
+    assert model.identity_head.weight.shape == (2 + 3, 16)
+
+    cfg["train"]["extra_players"] = 4
+    with pytest.raises(ValueError, match="holds 3 players"):
+        train_moveseq(cfg)
+
+
+def test_extra_games_draws_whole_players(cfg, tmp_path):
+    cfg["train"].update({"extra_store": str(_external_store(tmp_path / "fox")), "extra_players": 2})
+    extra = extra_games(cfg, first_class=5, seed=0)
+    assert extra.n_players == 2
+    assert sorted(set(extra.targets.tolist())) == [5, 6]
+    owners = GameStore.open(tmp_path / "fox").meta["player_idx"].to_numpy()[extra.rows]
+    # Every chosen player brings both of their games.
+    assert len(extra.rows) == 4 and len(set(owners.tolist())) == 2
+    cfg["train"]["extra_players"] = 0
+    assert extra_games(cfg, first_class=5, seed=0) is None
 
 
 def test_weight_average_follows_the_model():
