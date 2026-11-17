@@ -81,7 +81,7 @@ train_*.csv（1.3 GB）
 
 ## 外部棋譜（野狐）
 
-[featurecat/go-dataset](https://github.com/featurecat/go-dataset)：2,110 萬盤野狐棋譜，依段位分資料夾（18 級～9 段、職業），大約 2012～2019 年，GPL-3.0。官方 Q&A 允許外部棋譜，最終報告要揭露。`build-external` 把它轉成和訓練資料同格式的 store，給 `train.extra_players` 用，指令見 [commands.md](commands.md#外部棋譜野狐)。
+[featurecat/go-dataset](https://github.com/featurecat/go-dataset)：2,110 萬盤野狐棋譜，依段位分資料夾（18 級～9 段、職業），大約 2012～2019 年，GPL-3.0。官方 Q&A 允許外部棋譜，最終報告要揭露。`build-external` 把它轉成和訓練資料同格式的 store，給 `train.extra_players` 用，野狐下載腳本與設定不在 repo 裡（授權不明，只當研究）；OGS 的指令見 [commands.md](commands.md#外部棋譜ogs)。
 
 2026-11-17 用 8 段的一包（67,252 盤）看到的格式：
 

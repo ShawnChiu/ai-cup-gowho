@@ -3,6 +3,7 @@
 import json
 import shutil
 import subprocess
+import tarfile
 
 import numpy as np
 import pandas as pd
@@ -18,6 +19,7 @@ from gowho.external import (
     iter_games,
     name_is_usable,
     parse_fox_sgf,
+    rank_level,
 )
 from gowho.sgf import moves_to_sgf
 
@@ -286,3 +288,39 @@ def test_cli_builds_the_store_and_insists_on_the_test_files(world, tmp_path):
 
     with pytest.raises(SystemExit, match="official test CSVs"):
         main(["build-external", "--config", str(config), "--set", "external.tests_dir=nowhere"])
+
+
+def test_rank_level():
+    assert rank_level("5k") == -5
+    assert rank_level("1d") == 1
+    assert rank_level("3段") == 3
+    assert rank_level("12级") == -12
+    assert rank_level("2p") == 10
+    assert np.isnan(rank_level("?"))
+
+
+def test_tar_archives_give_the_same_games_as_loose_files(world, tmp_path):
+    # OGS layout: sgfs-by-date/<year>/<month>/<day>/<id>-<black>-<white>.sgf
+    archive = tmp_path / "sgfs-by-date.tar.gz"
+    with tarfile.open(archive, "w:gz") as tar:
+        for path in sorted((world["sources"][0] / "1d").glob("*.sgf")):
+            tar.add(path, arcname=f"sgfs-by-date/2020/01/02/{path.name}")
+    loose = sorted(g for _, g in iter_games([world["sources"][0] / "1d"]))
+    packed = list(iter_games([archive]))
+    assert {label for label, _ in packed} == {"2020"}
+    assert sorted(g for _, g in packed) == loose
+
+
+def test_prefix_name_filter_and_rank_floor(world, tmp_path):
+    _build(
+        world, tmp_path / "ogs", max_games_per_player=None, id_prefix="ogs", exclude_names="^ALI"
+    )
+    players = sorted(GameStore.open(tmp_path / "ogs").meta["player_id"].unique())
+    assert players == ["ogs:bob", "ogs:yan"]
+    # Every name plays black (3段) in most of its games: a 3-dan floor keeps
+    # them all, a 4-dan floor none.
+    _build(world, tmp_path / "r3", max_games_per_player=None, min_rank=3)
+    assert GameStore.open(tmp_path / "r3").n_players == 3
+    report = _build(world, tmp_path / "r4", max_games_per_player=None, min_rank=4)
+    assert report["players"] == 0
+    assert report["names_below_rank"] > 0
