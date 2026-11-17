@@ -267,7 +267,10 @@ def _tar_games(path: Path) -> Iterator[tuple[str, bytes]]:
     ``sgfs-by-date/<year>/<month>/<day>/``; the label is the year.
     """
     with tarfile.open(path, mode="r|*") as tar:
-        for member in tar:
+        while (member := tar.next()) is not None:
+            # TarFile keeps every header it has read; with tens of millions of
+            # files that alone exhausts memory, and a stream never seeks back.
+            tar.members.clear()
             if not member.isfile() or not member.name.endswith(".sgf"):
                 continue
             parts = member.name.split("/")
