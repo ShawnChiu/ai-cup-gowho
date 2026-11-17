@@ -52,6 +52,46 @@ def cmd_build_dataset(cfg) -> None:
     )
 
 
+def cmd_build_external(cfg) -> None:
+    """Pack external Fox games into a store of extra training identities.
+
+    Nicknames that also appear in the competition's val/test split or the
+    official test files are dropped, so ``external.tests_dir`` is required;
+    set it to null only for a dry run.
+    """
+    import json
+
+    from .external import build_external_store
+
+    sources = [resolve(path) for path in cfg.dotted("external.sources")]
+    missing = [str(path) for path in sources if not path.exists()]
+    if missing:
+        raise SystemExit(f"external.sources not found: {missing}; see scripts/download_fox.py")
+    tests_dir = None
+    if cfg.dotted("external.tests_dir", None) is not None:
+        tests_dir = cfg.get_path("external.tests_dir")
+        if not tests_dir.is_dir():
+            raise SystemExit(
+                f"{tests_dir} missing; external.tests_dir must hold the official test CSVs"
+            )
+    report = build_external_store(
+        sources,
+        cfg.get_path("external.out_dir"),
+        competition=GameStore.open(cfg.get_path("data.store_dir")),
+        splits=load_splits(cfg.get_path("split.path")),
+        tests_dir=tests_dir,
+        min_moves=cfg.dotted("external.min_moves", 100),
+        min_games=cfg.dotted("external.min_games", 20),
+        max_games_per_player=cfg.dotted("external.max_games_per_player", 300),
+        max_players=cfg.dotted("external.max_players", None),
+        min_intact_chars=cfg.dotted("external.min_intact_chars", 2),
+        match_moves=cfg.dotted("external.match_moves", 60),
+        seed=cfg.dotted("external.seed", 0),
+        sevenzip=cfg.dotted("external.sevenzip", "7z"),
+    )
+    get_logger().info("build report:\n%s", json.dumps(report, ensure_ascii=False, indent=2))
+
+
 def cmd_make_splits(cfg) -> None:
     """Assign every player to train/val/test, stratified on candidate eligibility.
 
@@ -620,6 +660,7 @@ def cmd_ensemble_submit(cfg) -> None:
 
 COMMANDS = {
     "build-dataset": cmd_build_dataset,
+    "build-external": cmd_build_external,
     "make-splits": cmd_make_splits,
     "make-eval": cmd_make_eval,
     "ngram": cmd_ngram,
