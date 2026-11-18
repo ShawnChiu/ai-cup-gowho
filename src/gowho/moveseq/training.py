@@ -20,7 +20,11 @@ the checkpoints hold.
 ``train.extra_players`` adds that many players of ``train.extra_store`` (an
 external store from ``build-external``) as further ArcFace classes. Their games
 join the training set only: the holdout and the mock set are unchanged, so the
-scores stay comparable with a run without them.
+scores stay comparable with a run without them. With
+``train.extra_games_per_epoch`` only that many of their games, drawn afresh
+every epoch, are trained on, so a large store costs the same steps and host
+memory as a small one; their features are then read per epoch from the cache
+(``train.feature_cache`` should be set).
 """
 
 from __future__ import annotations
@@ -260,6 +264,24 @@ def train_moveseq(cfg) -> Path:
             extra.store.root,
         )
 
+    per_epoch = cfg.dotted("train.extra_games_per_epoch", None) if extra is not None else None
+    subset_rng = None
+    if per_epoch:
+        if not isinstance(per_epoch, int) or not 0 < per_epoch <= len(extra.rows):
+            raise ValueError(
+                f"train.extra_games_per_epoch must be 1..{len(extra.rows)}, got {per_epoch!r}"
+            )
+        if cfg.dotted("train.proto.players", 0):
+            raise ValueError("train.extra_games_per_epoch does not work with train.proto")
+        subset_rng = np.random.default_rng([seed, 49])
+        log.info("drawing %d of the external games afresh every epoch", per_epoch)
+
+    def extra_pick() -> np.ndarray:
+        """Positions into ``extra.rows`` trained on this epoch (all without a subset)."""
+        if subset_rng is None:
+            return np.arange(len(extra.rows))
+        return np.sort(subset_rng.choice(len(extra.rows), per_epoch, replace=False))
+
     # ---- training games, on the device -------------------------------------
     def pack(source: GameStore, game_rows: np.ndarray) -> np.ndarray:
         all_moves, offsets = np.asarray(source._moves), source.offsets
@@ -272,15 +294,19 @@ def train_moveseq(cfg) -> Path:
 
     is_black, is_handicap = colour_and_handicap(store)
     sources = [(store, rows, is_black[rows], is_handicap[rows], classes[player[rows]])]
+    n_own = len(rows)
+    pick = None
     if extra is not None:
         extra_black, extra_handicap = colour_and_handicap(extra.store)
+        pick = extra_pick()
+        chosen = extra.rows[pick]
         sources.append(
             (
                 extra.store,
-                extra.rows,
-                extra_black[extra.rows],
-                extra_handicap[extra.rows],
-                extra.targets,
+                chosen,
+                extra_black[chosen],
+                extra_handicap[chosen],
+                extra.targets[pick],
             )
         )
     train_targets = _join([s[4] for s in sources])
@@ -290,7 +316,7 @@ def train_moveseq(cfg) -> Path:
     handicap = torch.from_numpy(_join([s[3] for s in sources])).to(device)
     target = torch.from_numpy(train_targets).to(device)
     val_moves = pack(store, val_rows)
-    features = val_features = None
+    features = val_features = features_np = extra_features = None
     if version:
         started = time.time()
         used = np.concatenate([rows, val_rows])
@@ -301,12 +327,14 @@ def train_moveseq(cfg) -> Path:
         parts = [np.ascontiguousarray(cached[: len(rows)])]
         if extra is not None:
             extra_cache = None if cache is None else extra.store.root / cache.name
-            parts.append(
-                np.ascontiguousarray(
-                    store_features(extra.store, extra.rows, version, max_moves, extra_cache)
-                )
+            extra_features = store_features(
+                extra.store, extra.rows, version, max_moves, extra_cache
             )
-        features = torch.from_numpy(_join(parts))
+            parts.append(
+                np.ascontiguousarray(extra_features if subset_rng is None else extra_features[pick])
+            )
+        features_np = _join(parts)
+        features = torch.from_numpy(features_np)
         val_features = np.ascontiguousarray(cached[len(rows) :])
         log.info("exact move features v%d ready in %.0fs", version, time.time() - started)
 
@@ -396,8 +424,24 @@ def train_moveseq(cfg) -> Path:
     if average is not None:
         log.info("keeping a weight average with decay %g", ema_decay)
 
+    def redraw_extra() -> None:
+        """Replace the external games of the training tensors by a fresh draw."""
+        pick = extra_pick()
+        chosen = extra.rows[pick]
+        moves[n_own:] = torch.from_numpy(pack(extra.store, chosen)).to(device)
+        black[n_own:] = torch.from_numpy(extra_black[chosen]).to(device)
+        handicap[n_own:] = torch.from_numpy(extra_handicap[chosen]).to(device)
+        target[n_own:] = torch.from_numpy(extra.targets[pick]).to(device)
+        if features_np is not None:
+            # mode="clip" writes straight into the buffer instead of a temporary copy.
+            np.take(extra_features, pick, axis=0, out=features_np[n_own:], mode="clip")
+
     step = 0
     for epoch in range(1, epochs + 1):
+        if subset_rng is not None and epoch > 1:
+            started = time.time()
+            redraw_extra()
+            log.info("epoch %d: external games redrawn in %.0fs", epoch, time.time() - started)
         model.train()
         order = torch.randperm(n_train, device=device, generator=generator)
         started = time.time()
