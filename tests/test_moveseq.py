@@ -24,6 +24,7 @@ from gowho.moveseq.training import (  # noqa: E402
     extra_games,
     prototype_loss,
     train_moveseq,
+    within_handicap,
 )
 from gowho.sgf import moves_to_sgf  # noqa: E402
 from gowho.utils.config import Config  # noqa: E402
@@ -456,3 +457,20 @@ def test_train_with_weight_average_saves_the_average(cfg):
     assert not torch.equal(plain.identity_head.weight, averaged.identity_head.weight)
     embeddings = encode_sgfs(averaged, [moves_to_sgf(_spread_game(0))], ["B"])
     assert np.isfinite(embeddings).all()
+
+
+def test_max_handicap_drops_games_above_it(cfg):
+    store = GameStore.open(cfg.get_path("data.store_dir"))
+    assert within_handicap(cfg, store).all()  # unset keeps every game
+    cfg["train"]["max_handicap"] = 0
+    assert within_handicap(cfg, store).tolist() == [True, False, True, True, False, True]
+    model = load_checkpoint(train_moveseq(cfg), torch.device("cpu"))
+    assert model.identity_head.weight.shape == (2, 16)
+
+
+def test_max_handicap_needs_the_hd_column(cfg):
+    store = GameStore.open(cfg.get_path("data.store_dir"))
+    store.meta.drop(columns="hd", inplace=True)
+    cfg["train"]["max_handicap"] = 1
+    with pytest.raises(ValueError, match="hd column"):
+        within_handicap(cfg, store)
