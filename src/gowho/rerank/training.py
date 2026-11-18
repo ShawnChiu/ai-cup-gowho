@@ -80,6 +80,29 @@ class EpisodeSampler:
         return Episode(players, np.stack(gallery), queries)
 
 
+def select_rows(
+    meta, max_handicap: int | None = None, max_games: int | None = None, seed: int = 0
+) -> dict[int, np.ndarray]:
+    """``player_idx`` -> store rows usable for training, sorted.
+
+    ``max_handicap`` keeps games whose ``hd`` is at most that value (``-1``, no
+    tag, counts as even); ``max_games`` keeps a random subset per player so a
+    large external store fits in memory.
+    """
+    keep = np.ones(len(meta), bool)
+    if max_handicap is not None:
+        keep &= meta["hd"].to_numpy() <= max_handicap
+    kept = np.flatnonzero(keep)
+    rng = np.random.default_rng(seed)
+    out = {}
+    for player, rows in meta.loc[keep].groupby("player_idx", sort=True).indices.items():
+        rows = kept[rows]
+        if max_games is not None and len(rows) > max_games:
+            rows = np.sort(rng.choice(rows, max_games, replace=False))
+        out[int(player)] = rows.astype(np.int64)
+    return out
+
+
 def nearest_players(prototypes: np.ndarray, k: int, device: torch.device) -> np.ndarray:
     """``(n, k)`` indices of each prototype's ``k`` most cosine-similar others."""
     x = torch.as_tensor(prototypes, dtype=torch.float32, device=device)
@@ -126,13 +149,22 @@ def train_reranker(cfg) -> Path:
         p.requires_grad_(False)
     max_moves, version = encoder.max_moves, encoder.exact_features
 
-    store = GameStore.open(cfg.get_path("data.store_dir"))
+    store_key = "train.store_dir" if cfg.dotted("train.store_dir", None) else "data.store_dir"
+    store = GameStore.open(cfg.get_path(store_key))
     meta = store.meta
-    splits = load_splits(cfg.get_path("split.path"))
-    train_players = np.sort(splits.loc[splits["split"] == "train", "player_idx"].to_numpy())
+    if cfg.dotted("train.players", None):
+        train_players = np.sort(np.load(cfg.get_path("train.players")).astype(np.int64))
+    else:
+        splits = load_splits(cfg.get_path("split.path"))
+        train_players = np.sort(splits.loc[splits["split"] == "train", "player_idx"].to_numpy())
     gallery_size = cfg.dotted("train.gallery_size", 10)
     query_sizes = tuple(cfg.dotted("train.query_sizes", [1, 2, 3, 5]))
-    by_player = store.player_indices()
+    by_player = select_rows(
+        meta,
+        max_handicap=cfg.dotted("train.max_handicap", None),
+        max_games=cfg.dotted("train.max_games_per_player", None),
+        seed=seed,
+    )
     need = gallery_size + max(query_sizes)
     players = [p for p in train_players if len(by_player.get(int(p), ())) >= need]
     player_rows = [by_player[int(p)] for p in players]
