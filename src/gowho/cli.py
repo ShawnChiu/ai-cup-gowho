@@ -672,6 +672,60 @@ def cmd_rerank_score(cfg) -> None:
     )
 
 
+def cmd_stylelik_train(cfg) -> None:
+    from .stylelik.training import train_stylelik
+
+    train_stylelik(cfg)
+
+
+def cmd_stylelik_score(cfg) -> None:
+    """Score the top of ``eval.base_scores`` on the mock set by style-conditioned move likelihood."""
+    from .moveseq.evaluation import EvalGames
+    from .moveseq.inference import load_checkpoint
+    from .stylelik.scoring import stylelik_scores
+    from .stylelik.training import load_model
+    from .utils.device import resolve_device
+
+    log = get_logger()
+    device = resolve_device(cfg.dotted("eval.device", "auto"))
+    split = cfg.dotted("eval.run_on", "val")
+    encoder = load_checkpoint(cfg.get_path("stylelik.encoder"), device)
+    model = load_model(cfg.get_path("train.checkpoint"), device)
+    games = EvalGames.load(
+        LocalEvalSet.at(cfg.get_path("eval.out_dir"), split),
+        encoder.exact_features,
+        encoder.max_moves,
+    )
+    base_file = np.load(cfg.get_path("eval.base_scores"))
+    rows = {q: i for i, q in enumerate(base_file["question_ids"].astype(str))}
+    cols = {c: i for i, c in enumerate(base_file["candidate_ids"].astype(str))}
+    base = base_file["scores"][
+        np.ix_(
+            [rows[q] for q in games.question_ids.astype(str)],
+            [cols[c] for c in games.candidate_ids.astype(str)],
+        )
+    ]
+    scores = stylelik_scores(
+        encoder,
+        model,
+        games,
+        base,
+        top_k=cfg.dotted("eval.top_k", 20),
+        batch_size=cfg.dotted("eval.embedding_batch_size", 64),
+    )
+    out = cfg.get_path("eval.scores_path")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    np.savez(
+        out,
+        scores=scores,
+        question_ids=games.question_ids.astype(str),
+        candidate_ids=games.candidate_ids.astype(str),
+    )
+    log.info(
+        "stylelik scores [%s split, top %d] written to %s", split, cfg.dotted("eval.top_k", 20), out
+    )
+
+
 COMMANDS = {
     "build-dataset": cmd_build_dataset,
     "make-splits": cmd_make_splits,
@@ -687,9 +741,11 @@ COMMANDS = {
     "ensemble-submit": cmd_ensemble_submit,
     "rerank-train": cmd_rerank_train,
     "rerank-score": cmd_rerank_score,
+    "stylelik-train": cmd_stylelik_train,
+    "stylelik-score": cmd_stylelik_score,
 }
 
-TRAIN_COMMANDS = ("train", "moveseq-train", "rerank-train")
+TRAIN_COMMANDS = ("train", "moveseq-train", "rerank-train", "stylelik-train")
 
 
 def main(argv: list[str] | None = None) -> int:

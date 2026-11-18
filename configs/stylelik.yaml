@@ -1,0 +1,60 @@
+inherits: local_eval.yaml
+
+# Style-conditioned move likelihood (src/gowho/stylelik): a causal move
+# predictor whose output head takes a candidate's mean gallery embedding from
+# a frozen move-sequence encoder. Scores only the top-k of an existing matrix.
+stylelik:
+  encoder: runs/moveseq_ogs/final.pt
+  dim: 256
+  layers: 6
+  heads: 8
+  ffn: 1024
+  dropout: 0.1
+  approx_patch: true
+  patch_radius: 3
+  rank: 64
+
+train:
+  device: auto
+  steps: 40000
+  # Stop early after this many minutes (null = run all steps).
+  max_minutes: null
+  # Each group: an anchor and prototype neighbours, one target game each.
+  group_size: 16
+  groups_per_step: 2
+  neighbours: 50
+  # Style vector = mean embedding of this many other games (inclusive range) + noise.
+  z_games: [5, 10]
+  z_noise: 0.02
+  # Share of the move loss scored under the null style vector.
+  null_weight: 0.1
+  # Weight of the per-game likelihood contrast over the group.
+  contrast: 0.1
+  max_games_per_player: null
+  learning_rate: 0.0003
+  weight_decay: 0.01
+  warmup_steps: 1000
+  lr_schedule: cosine
+  min_lr_factor: 0.02
+  grad_clip: 1.0
+  amp: true
+  embedding_batch_size: 256
+  log_every: 100
+  checkpoint_every_steps: 2000
+  feature_cache: data/processed/rerank_features.npy
+  embedding_cache: runs/stylelik/train_embeddings.npz
+  log_file: runs/stylelik/train.log
+  checkpoint_dir: runs/stylelik/checkpoints
+  checkpoint: runs/stylelik/final.pt
+
+eval:
+  out_dir: data/interim/v2/eval_v2_big
+  device: auto
+  embedding_batch_size: 64
+  top_k: 20
+  # .npz with scores, question_ids, candidate_ids (as written by moveseq-eval).
+  base_scores: null
+  scores_path: null
+
+run:
+  name: stylelik
