@@ -416,6 +416,31 @@ def test_external_players_become_extra_classes(cfg, tmp_path):
         train_moveseq(cfg)
 
 
+def test_extra_games_per_epoch_trains_every_external_player(cfg, tmp_path):
+    cfg["train"].update(
+        {
+            "extra_store": str(_external_store(tmp_path / "fox")),
+            "extra_players": "all",
+            "extra_games_per_epoch": 2,
+            "epochs": 3,
+            "d4": False,
+        }
+    )
+    model = load_checkpoint(train_moveseq(cfg), torch.device("cpu"))
+    # All three external players get a class even though an epoch sees two games.
+    assert model.identity_head.weight.shape == (2 + 3, 16)
+    # The features of every external game are cached once, a draw is read from there.
+    assert len(np.load(tmp_path / "fox" / "features_v1.rows.npy")) == 6
+
+    cfg["train"]["extra_games_per_epoch"] = 7
+    with pytest.raises(ValueError, match="extra_games_per_epoch must be 1..6"):
+        train_moveseq(cfg)
+    cfg["train"]["extra_games_per_epoch"] = 2
+    cfg["train"]["proto"] = {"players": 2, "games_per_player": 2}
+    with pytest.raises(ValueError, match="does not work with train.proto"):
+        train_moveseq(cfg)
+
+
 def test_extra_games_draws_whole_players(cfg, tmp_path):
     cfg["train"].update({"extra_store": str(_external_store(tmp_path / "fox")), "extra_players": 2})
     extra = extra_games(cfg, first_class=5, seed=0)
