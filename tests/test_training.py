@@ -893,3 +893,89 @@ def test_the_is_black_plane_is_where_training_reads_it(cfg):
     black = game_frames(moves, True, spec, np.random.default_rng(0), augment=False)
     white = game_frames(moves, False, spec, np.random.default_rng(0), augment=False)
     assert black[:, channel].min() == 1.0 and white[:, channel].max() == 0.0
+
+
+def _external_cnn_store(root, n_players=3, games_each=2, illegal=()):
+    """A build-external-shaped store (no ranks); games in ``illegal`` open with a suicide.
+
+    White walls off the 1-1 point and black plays into it, as some servers allow.
+    """
+    root.mkdir()
+    n = n_players * games_each
+    games = [_moves(g + 10) for g in range(n)]
+    for g in illegal:
+        games[g] = games[g].copy()
+        games[g][:5] = [5 * 19 + 5, 1, 5 * 19 + 7, 19, 0]
+    np.concatenate(games).tofile(root / "moves.u16")
+    (np.arange(n + 1, dtype=np.int64) * N_MOVES).tofile(root / "offsets.i64")
+    pd.DataFrame(
+        {
+            "player_id": [f"ogs:p{g // games_each}" for g in range(n)],
+            "game_id": [f"x:{g}" for g in range(n)],
+            "rank": ["?"] * n,
+            "color": ["B" if g % 2 == 0 else "W" for g in range(n)],
+            "hd": [0] * n,
+            "n_moves": [N_MOVES] * n,
+            "player_idx": [g // games_each for g in range(n)],
+            "rank_idx": [-1] * n,
+        }
+    ).to_parquet(root / "meta.parquet", index=False)
+    return root
+
+
+def test_external_players_become_extra_cnn_classes(cfg, tmp_path, caplog):
+    cfg["train"].update(
+        {
+            "extra_store": str(_external_cnn_store(tmp_path / "ogs", illegal=(1,))),
+            "extra_players": 2,
+            "extra_seed": 0,
+        }
+    )
+    with caplog.at_level(logging.INFO):
+        output = train_model(cfg)
+    model, _ = load_checkpoint(output, torch.device("cpu"))
+    assert model.identity_head.weight.shape == (4, 16)
+    ids = torch.load(output, map_location="cpu", weights_only=True)["player_indices"]
+    assert ids[:2].tolist() == [0, 1] and (ids[2:] < 0).all()
+    assert "dropped as illegal" in caplog.text
+
+
+def test_legal_rows_drops_records_that_cannot_be_replayed(tmp_path):
+    store = GameStore.open(_external_cnn_store(tmp_path / "ogs", illegal=(2, 4)))
+    np.testing.assert_array_equal(training.legal_rows(store, np.arange(6)), [0, 1, 3, 5])
+
+
+def test_rank_loss_ignores_unknown_ranks():
+    logits = torch.randn(3, len(RANKS))
+    target = torch.tensor([2, -1, 5])
+    expected = torch.nn.functional.cross_entropy(logits[[0, 2]], target[[0, 2]])
+    torch.testing.assert_close(training.masked_rank_loss(logits, target), expected)
+    assert training.masked_rank_loss(logits, torch.full((3,), -1)).item() == 0.0
+
+
+def test_init_checkpoint_grows_the_identity_head(cfg):
+    first = train_model(cfg)
+    old = torch.load(first, map_location="cpu", weights_only=True)["model"]
+    model = training.build_model(cfg, 5)
+    training._load_init(first, model)
+    grown = model.state_dict()
+    head = "identity_head.weight"
+    assert grown[head].shape == (5, 16)
+    torch.testing.assert_close(grown[head][:2], old[head])
+    for key in old:
+        if key != head:
+            torch.testing.assert_close(grown[key], old[key])
+
+
+def test_init_checkpoint_trains_with_extra_players(cfg, tmp_path):
+    first = train_model(cfg)
+    cfg["train"].update(
+        {
+            "extra_store": str(_external_cnn_store(tmp_path / "ogs")),
+            "extra_players": 3,
+            "init_checkpoint": str(first),
+            "checkpoint": str(tmp_path / "grown.pt"),
+        }
+    )
+    model, _ = load_checkpoint(train_model(cfg), torch.device("cpu"))
+    assert model.identity_head.weight.shape == (5, 16)

@@ -9,15 +9,17 @@ from pathlib import Path
 import numpy as np
 import torch
 from torch import nn
+from torch.nn import functional as F
 from torch.utils.data import DataLoader, WeightedRandomSampler
 
+from ..board import IllegalMoveError, snapshots
 from ..data import GameStore
 from ..features import num_channels, played_channel
 from ..splits import load_splits
 from ..utils.device import resolve_device
 from ..utils.logging import get_logger
 from .curves import TrainingHistory
-from .dataset import GameDataset
+from .dataset import ConcatGameDataset, GameDataset
 from .episodes import EpisodeBatchSampler, colour_alignment_loss, episode_loss
 from .model import GoWhoModel
 from .spec import FeatureSpec
@@ -191,6 +193,56 @@ def _load_resume(
     return step, epoch
 
 
+def _load_init(path: Path, model: GoWhoModel) -> None:
+    """Warm-start ``model`` from the weights of ``path`` (``train.init_checkpoint``).
+
+    Unlike ``train.resume`` nothing but the weights comes back: the optimizer,
+    step and LR curve start fresh. The identity head may have grown (extra
+    players appended as new classes): the checkpoint's rows are copied into the
+    first classes and the rest keep their fresh initialisation.
+    """
+    log = get_logger()
+    saved = torch.load(path, map_location="cpu", weights_only=True)["model"]
+    state = model.state_dict()
+    grown = []
+    for key, value in saved.items():
+        target = state[key]
+        if value.shape != target.shape:
+            if value.shape[1:] != target.shape[1:] or value.shape[0] > target.shape[0]:
+                raise ValueError(
+                    f"{path}: {key} is {tuple(value.shape)}, model has {tuple(target.shape)}"
+                )
+            target[: value.shape[0]] = value
+            grown.append(key)
+        else:
+            target.copy_(value)
+    model.load_state_dict(state)
+    log.info("weights initialised from %s (grown along the class axis: %s)", path, grown or "none")
+
+
+def legal_rows(store: GameStore, rows: np.ndarray) -> np.ndarray:
+    """``rows`` without the games whose full replay hits a suicide or occupied point.
+
+    Some external servers allow suicide; the feature pipeline refuses such a
+    record and would kill a loader worker mid-epoch.
+    """
+    keep = np.ones(len(rows), dtype=bool)
+    for i, row in enumerate(rows):
+        moves = store.moves(int(row))
+        try:
+            snapshots(moves, np.array([len(moves)], dtype=np.int32))
+        except IllegalMoveError:
+            keep[i] = False
+    return rows[keep]
+
+
+def masked_rank_loss(logits: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    """Rank cross-entropy over the games that have a rank (``-1`` = unknown)."""
+    known = target >= 0
+    total = F.cross_entropy(logits.float(), target.clamp(min=0), reduction="none")
+    return (total * known).sum() / known.sum().clamp(min=1)
+
+
 def split_holdout(rows: np.ndarray, n_val: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
     """Carve a fixed slice of games out of the train rows for validation.
 
@@ -353,12 +405,45 @@ def train_model(cfg) -> Path:
 
     seed = cfg.dotted("seed", 0)
     spec = FeatureSpec.from_config(cfg)
+    # Imported here: moveseq.training imports this module's helpers.
+    from ..moveseq.training import extra_games
+
+    extra = extra_games(cfg, len(train_player_indices), seed)
     device = resolve_device(cfg.dotted("train.device", "auto"))
     batch_size = cfg.dotted("train.batch_size", 24)
     val_every = cfg.dotted("train.val_every_steps", 0)
     rows, val_rows = split_holdout(rows, cfg.dotted("train.val_games", 0) if val_every else 0, seed)
 
     dataset = GameDataset(store, rows, player_classes, spec=spec, seed=seed)
+    class_ids = train_player_indices
+    if extra is not None:
+        if cfg.dotted("train.sampling", "game") != "game" or cfg.dotted("train.episode", None):
+            raise ValueError("train.extra_players needs train.sampling=game and no train.episode")
+        extra_player = extra.store.meta["player_idx"].to_numpy()
+        extra_rows = extra.rows
+        if colors == "black":
+            extra_rows = extra_rows[(extra.store.meta["color"].to_numpy()[extra_rows] == "B")]
+        if max_handicap is not None:
+            extra_rows = extra_rows[extra.store.meta["hd"].to_numpy()[extra_rows] <= max_handicap]
+        before = len(extra_rows)
+        extra_rows = legal_rows(extra.store, extra_rows)
+        offset = len(train_player_indices)
+        chosen = np.unique(extra_player[extra.rows])
+        extra_classes = {int(p): offset + i for i, p in enumerate(chosen)}
+        log.info(
+            "extra players: %d players, %d games of %s (%d dropped as illegal replays)",
+            len(chosen),
+            len(extra_rows),
+            extra.store.root,
+            before - len(extra_rows),
+        )
+        dataset = ConcatGameDataset(
+            [dataset, GameDataset(extra.store, extra_rows, extra_classes, spec=spec, seed=seed)]
+        )
+        # Saved as player_indices: the length is the class count inference
+        # rebuilds the head with; external players are -1 - their store index.
+        class_ids = np.concatenate([train_player_indices, -1 - chosen])
+        rows = np.arange(len(dataset))
     # The sampler gets its own generator, re-seeded per epoch in the loop below.
     # Left to the global torch RNG it would draw the same permutation in every
     # run, because cli.py re-seeds that RNG at each process start and nothing
@@ -367,7 +452,11 @@ def train_model(cfg) -> Path:
     # set_epoch quietly varied only the ply sampling.
     shuffle_generator = torch.Generator()
     sampling = cfg.dotted("train.sampling", "game")
-    weights = sampling_weights(store.meta["player_idx"].to_numpy()[rows], sampling)
+    weights = (
+        sampling_weights(store.meta["player_idx"].to_numpy()[rows], sampling)
+        if extra is None
+        else None
+    )
     sampler = None
     if weights is not None:
         # As many draws per epoch as there are games, so steps per epoch -- and
@@ -458,7 +547,11 @@ def train_model(cfg) -> Path:
             pin_memory=device.type == "cuda",
         )
 
-    model = build_model(cfg, len(train_player_indices)).to(device)
+    model = build_model(cfg, len(class_ids)).to(device)
+    if cfg.dotted("train.init_checkpoint", None):
+        if cfg.dotted("train.resume", None):
+            raise ValueError("train.init_checkpoint and train.resume are exclusive")
+        _load_init(cfg.get_path("train.init_checkpoint"), model)
     model.set_channels_last(device.type == "cuda" and cfg.dotted("train.channels_last", True))
     epochs = cfg.dotted("train.epochs", 1)
     max_steps = cfg.dotted("train.max_steps", None)
@@ -501,7 +594,7 @@ def train_model(cfg) -> Path:
         colors,
         sampling,
         len(val_rows),
-        len(train_player_indices),
+        len(class_ids),
         batch_size,
         epochs,
         start_step,
@@ -536,7 +629,7 @@ def train_model(cfg) -> Path:
         ),
     )
     identity_loss = nn.CrossEntropyLoss()
-    rank_loss = nn.CrossEntropyLoss()
+    rank_loss = masked_rank_loss
     rank_weight = cfg.dotted("train.rank_loss_weight", 0.1)
     grad_clip = cfg.dotted("train.grad_clip", 0.0)
     log_every = cfg.dotted("train.log_every", 20)
@@ -555,7 +648,7 @@ def train_model(cfg) -> Path:
         _save_checkpoint(
             model=model,
             cfg=cfg,
-            train_player_indices=train_player_indices,
+            train_player_indices=class_ids,
             step=step,
             epoch=next_epoch,
             optimizer=optimizer,
@@ -700,7 +793,7 @@ def train_model(cfg) -> Path:
         output=output,
         model=model,
         cfg=cfg,
-        train_player_indices=train_player_indices,
+        train_player_indices=class_ids,
         step=step,
         epoch=next_epoch,
         optimizer=optimizer,

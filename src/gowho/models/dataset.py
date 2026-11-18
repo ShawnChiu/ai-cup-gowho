@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import numpy as np
 import torch
-from torch.utils.data import Dataset
+from torch.utils.data import ConcatDataset, Dataset
 
 from ..data import GameStore
 from .spec import FeatureSpec, game_frames, store_handicaps
@@ -72,3 +72,12 @@ class GameDataset(Dataset):
             torch.tensor(self.classes[index], dtype=torch.long),
             torch.tensor(self.rank_idx[index], dtype=torch.long),
         )
+
+
+class ConcatGameDataset(ConcatDataset):
+    """Several :class:`GameDataset` back to back, e.g. the contest store plus an
+    external one; ``set_epoch`` reaches every part."""
+
+    def set_epoch(self, epoch: int) -> None:
+        for part in self.datasets:
+            part.set_epoch(epoch)
