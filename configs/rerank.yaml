@@ -34,6 +34,14 @@ train:
   embedding_batch_size: 256
   log_every: 100
   checkpoint_every_steps: 2000
+  # Train on another store (null = data.store_dir) and on the player_idx values
+  # in a .npy file (null = the split's training players), e.g. external players
+  # the encoder never saw. max_handicap keeps games with hd <= it; max_games_per_player
+  # keeps a random subset per player (null = all) so a large store fits in memory.
+  store_dir: null
+  players: null
+  max_handicap: null
+  max_games_per_player: null
   # Exact features of every training game of the eligible players.
   feature_cache: data/processed/rerank_features.npy
   log_file: runs/rerank/train.log

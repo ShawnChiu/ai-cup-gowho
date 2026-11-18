@@ -220,3 +220,21 @@ def test_train_then_rerank_a_mock_set(cfg, tmp_path):
     assert np.isfinite(scores[0, [0, 2]]).all() and np.isfinite(scores[1, [1, 2]]).all()
     with pytest.raises(ValueError, match="do not match"):
         rerank_scores(encoder, reranker, games, base[:1], top_k=2)
+
+
+def test_select_rows_filters_handicap_and_caps_games():
+
+    from gowho.rerank.training import select_rows
+
+    meta = pd.DataFrame({"player_idx": [0, 0, 0, 1, 1, 1, 1, 2], "hd": [0, 2, -1, 1, 1, 0, 3, 5]})
+    full = select_rows(meta)
+    assert {k: v.tolist() for k, v in full.items()} == {0: [0, 1, 2], 1: [3, 4, 5, 6], 2: [7]}
+    even = select_rows(meta, max_handicap=1)
+    assert {k: v.tolist() for k, v in even.items()} == {0: [0, 2], 1: [3, 4, 5]}
+    capped = select_rows(meta, max_handicap=1, max_games=2, seed=3)
+    assert capped[0].tolist() == [0, 2]
+    assert (
+        len(capped[1]) == 2
+        and set(capped[1]) <= {3, 4, 5}
+        and capped[1].tolist() == sorted(capped[1])
+    )
