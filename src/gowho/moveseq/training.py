@@ -127,8 +127,31 @@ def extra_games(cfg, first_class: int, seed: int) -> ExtraGames | None:
         )
     classes = np.full(int(player.max()) + 1, -1, dtype=np.int64)
     classes[chosen] = first_class + np.arange(len(chosen))
-    rows = np.flatnonzero(classes[player] >= 0)
+    rows = np.flatnonzero((classes[player] >= 0) & within_handicap(cfg, store))
     return ExtraGames(store, rows, classes[player[rows]], len(chosen))
+
+
+def within_handicap(cfg, store: GameStore) -> np.ndarray:
+    """Mask of ``store`` games at most ``train.max_handicap`` stones (all when unset).
+
+    HD[2+] records carry no setup stones and their B/W labels are swapped, so
+    the "player's" plies are the opponent's (docs/analysis.md section 3); no
+    official test game is past HD[1].
+    """
+    max_handicap = cfg.dotted("train.max_handicap", None)
+    if max_handicap is None:
+        return np.ones(len(store.meta), dtype=bool)
+    if "hd" not in store.meta.columns:
+        raise ValueError(f"train.max_handicap needs the hd column; rebuild {store.root}")
+    even = (store.meta["hd"] <= max_handicap).to_numpy()
+    get_logger().info(
+        "train.max_handicap=%d keeps %d of %d games of %s",
+        max_handicap,
+        int(even.sum()),
+        len(even),
+        store.root,
+    )
+    return even
 
 
 def _join(arrays: list[np.ndarray]) -> np.ndarray:
@@ -226,7 +249,7 @@ def train_moveseq(cfg) -> Path:
     classes = np.full(store.n_players, -1, dtype=np.int64)
     classes[train_players] = np.arange(len(train_players))
     player = meta["player_idx"].to_numpy()
-    rows = np.flatnonzero(classes[player] >= 0)
+    rows = np.flatnonzero((classes[player] >= 0) & within_handicap(cfg, store))
     limit = cfg.dotted("train.limit_games", None)
     if limit:
         rows = np.sort(np.random.default_rng(seed).choice(rows, min(limit, len(rows)), False))

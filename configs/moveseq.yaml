@@ -48,6 +48,9 @@ train:
   feature_cache: data/processed/moveseq_features.npy
   # Set to an int to train on a random subset of games (smoke runs).
   limit_games: null
+  # Drop games above HD[n] (also from extra_store); null = keep all. HD[2+]
+  # records swap B/W and no official test game is past HD[1].
+  max_handicap: null
   # External players (configs/ogs.yaml, build-external) trained as extra
   # ArcFace classes: an int drawn at random with extra_seed (null = seed), or
   # all. 0 = off. Their exact features are cached inside extra_store.
