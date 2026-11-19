@@ -59,6 +59,14 @@ train:
   extra_seed: null
   # Start from these weights (same moveseq settings) instead of random ones.
   init_checkpoint: null
+  # Fine-tune init_checkpoint on one candidate pool (a candidates.csv): each
+  # candidate becomes an extra ArcFace class, initialised at its mean gallery
+  # embedding; the run is then `steps` steps of batches holding `enroll_batch`
+  # gallery games (null = half the batch). Tune one model per pool and only
+  # answer that pool with it (Public and Private pools must not mix).
+  enroll: null
+  steps: null
+  enroll_batch: null
   # GE2E-style prototype loss: batches of `players` x `games_per_player`, each
   # game scored against the batch's per-player means (its own leave-one-out),
   # plus arcface_weight x the ArcFace loss. players: 0 = off (plain ArcFace).
