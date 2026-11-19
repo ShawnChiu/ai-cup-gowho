@@ -19,11 +19,14 @@ def own_move_tokens(
     batch_size: int = 128,
     amp: bool = True,
     to_cpu: bool = False,
+    opponent: bool = False,
 ) -> list[torch.Tensor]:
     """One ``(own moves, dim)`` float16 tensor per padded game.
 
     These are the vectors :meth:`MoveSequenceModel.encode` averages (before its
     final LayerNorm). ``to_cpu`` moves them off the GPU, for whole mock sets.
+    With ``opponent`` every real move is kept, own moves first, and a last
+    column flags whose move it is (0 own, 1 opponent): ``(moves, dim + 1)``.
     """
     encoder.eval()
     device = next(encoder.parameters()).device
@@ -44,5 +47,18 @@ def own_move_tokens(
         hidden = hidden.to(torch.float16)
         if to_cpu:
             hidden, own = hidden.cpu(), own.cpu()
-        out.extend(hidden[i][own[i]] for i in range(len(m)))
+        if not opponent:
+            out.extend(hidden[i][own[i]] for i in range(len(m)))
+            continue
+        other = (m != PAD) & ~own
+        for i in range(len(m)):
+            mine, theirs = hidden[i][own[i]], hidden[i][other[i]]
+            out.append(
+                torch.cat(
+                    [
+                        torch.cat([mine, mine.new_zeros(len(mine), 1)], 1),
+                        torch.cat([theirs, theirs.new_ones(len(theirs), 1)], 1),
+                    ]
+                )
+            )
     return out

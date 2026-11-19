@@ -14,7 +14,7 @@ import torch
 import torch.nn.functional as F
 from torch import nn
 
-MODEL_KEYS = ("in_dim", "dim", "layers", "heads", "ffn", "dropout")
+MODEL_KEYS = ("in_dim", "dim", "layers", "heads", "ffn", "dropout", "typed")
 
 
 class CrossBlock(nn.Module):
@@ -63,6 +63,7 @@ class RerankModel(nn.Module):
         heads: int = 4,
         ffn: int = 256,
         dropout: float = 0.1,
+        typed: bool = False,
     ) -> None:
         super().__init__()
         self.kwargs = {
@@ -72,6 +73,7 @@ class RerankModel(nn.Module):
             "heads": heads,
             "ffn": ffn,
             "dropout": dropout,
+            "typed": typed,
         }
         self.in_q = nn.Sequential(nn.LayerNorm(in_dim), nn.Linear(in_dim, dim))
         self.in_g = nn.Sequential(nn.LayerNorm(in_dim), nn.Linear(in_dim, dim))
@@ -79,10 +81,18 @@ class RerankModel(nn.Module):
         self.out = nn.Sequential(
             nn.LayerNorm(dim), nn.Linear(dim, dim), nn.GELU(), nn.Linear(dim, 1)
         )
+        # Typed tokens carry a last 0/1 column (own / opponent move), see own_move_tokens.
+        self.side = nn.Embedding(2, dim) if typed else None
 
     def project(self, q: torch.Tensor, g: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Encoder tokens -> model width; done once per side before pairing."""
-        return self.in_q(q), self.in_g(g)
+        if self.side is None:
+            return self.in_q(q), self.in_g(g)
+        q_side, g_side = q[..., -1].round().long(), g[..., -1].round().long()
+        return (
+            self.in_q(q[..., :-1]) + self.side(q_side),
+            self.in_g(g[..., :-1]) + self.side(g_side),
+        )
 
     def score(
         self,
@@ -116,16 +126,33 @@ class RerankModel(nn.Module):
         return self.score(q[rows], q_mask[rows], g[cols], g_mask[cols]).view(nq, ng)
 
 
+def _draw(s: torch.Tensor, limit: int, generator: torch.Generator | None) -> torch.Tensor:
+    if len(s) <= limit:
+        return s
+    return s[torch.randperm(len(s), generator=generator)[:limit].to(s.device)]
+
+
 def pad_tokens(
-    sets: list[torch.Tensor], limit: int | None = None, generator: torch.Generator | None = None
+    sets: list[torch.Tensor],
+    limit: int | None = None,
+    generator: torch.Generator | None = None,
+    *,
+    typed: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Stack variable-length ``(L_i, d)`` token sets into ``(n, L, d)`` plus a mask.
 
     With ``limit`` a longer set keeps a random ``limit`` of its tokens (training
-    only: ``generator`` makes the draw reproducible). An empty set gets one
-    zero token that is masked out.
+    only: ``generator`` makes the draw reproducible). With ``typed`` the last
+    column marks own (0) and opponent (1) tokens and each side gets its own
+    ``limit``, so adding opponent moves never crowds out own ones. An empty set
+    gets one zero token that is masked out.
     """
-    if limit is not None:
+    if limit is not None and typed:
+        sets = [
+            torch.cat([_draw(s[s[:, -1] == side], limit, generator) for side in (0, 1)])
+            for s in sets
+        ]
+    elif limit is not None:
         sets = [
             s[torch.randperm(len(s), generator=generator)[:limit].to(s.device)]
             if len(s) > limit

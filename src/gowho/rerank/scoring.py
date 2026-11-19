@@ -57,6 +57,7 @@ def rerank_scores(
             batch_size=batch_size,
             amp=amp,
             to_cpu=True,
+            opponent=bool(reranker.kwargs["typed"]),
         )
 
     gallery = _sets(tokens(games.gallery), games.gallery_owner, n_c)

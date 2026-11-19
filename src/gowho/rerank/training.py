@@ -253,6 +253,7 @@ def train_reranker(cfg) -> Path:
     generator = torch.Generator()
     generator.manual_seed(seed)
     criterion = nn.CrossEntropyLoss()
+    typed = bool(model.kwargs["typed"])
 
     started = time.time()
     running_loss = running_acc = 0.0
@@ -261,15 +262,17 @@ def train_reranker(cfg) -> Path:
         episode = sampler.sample()
         n_gallery = episode.gallery_rows.size
         game_rows = np.concatenate([episode.gallery_rows.ravel(), *episode.query_rows])
-        tokens = own_move_tokens(encoder, *batch(game_rows), batch_size=embed_batch, amp=amp)
+        tokens = own_move_tokens(
+            encoder, *batch(game_rows), batch_size=embed_batch, amp=amp, opponent=typed
+        )
         per = sampler.gallery_size
         g_sets = [torch.cat(tokens[i * per : (i + 1) * per]) for i in range(len(episode.players))]
         q_sets, at = [], n_gallery
         for q in episode.query_rows:
             q_sets.append(torch.cat(tokens[at : at + len(q)]))
             at += len(q)
-        q, q_mask = pad_tokens(q_sets, q_limit, generator)
-        g, g_mask = pad_tokens(g_sets, g_limit, generator)
+        q, q_mask = pad_tokens(q_sets, q_limit, generator, typed=typed)
+        g, g_mask = pad_tokens(g_sets, g_limit, generator, typed=typed)
         model.train()
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
             logits = model.grid(q.float(), q_mask, g.float(), g_mask)

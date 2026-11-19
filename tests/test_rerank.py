@@ -238,3 +238,32 @@ def test_select_rows_filters_handicap_and_caps_games():
         and set(capped[1]) <= {3, 4, 5}
         and capped[1].tolist() == sorted(capped[1])
     )
+
+
+def test_opponent_tokens_add_flagged_opponent_moves():
+    torch.manual_seed(0)
+    model = MoveSequenceModel(4, **SMALL)
+    moves, black, handicap, features = _inputs()
+    args = (model, moves.numpy(), black.numpy(), handicap.numpy(), features.numpy())
+    own = own_move_tokens(*args, batch_size=2)
+    both = own_move_tokens(*args, batch_size=2, opponent=True)
+    assert [t.shape for t in both] == [(N_MOVES, 17)] * 3
+    for o, b in zip(own, both):
+        n = len(o)
+        assert torch.equal(b[:n, :-1], o)
+        assert b[:n, -1].eq(0).all() and b[n:, -1].eq(1).all()
+
+
+def test_typed_limit_is_per_side_and_typed_model_scores():
+    flag = torch.cat([torch.zeros(10), torch.ones(6)])[:, None]
+    sets = [torch.cat([torch.randn(16, 4), flag], 1)]
+    out, mask = pad_tokens(sets, limit=4, generator=torch.Generator().manual_seed(0), typed=True)
+    assert mask.sum().item() == 8
+    assert out[0, :, -1].tolist() == [0.0] * 4 + [1.0] * 4
+    model = RerankModel(4, dim=8, layers=1, heads=2, ffn=16, typed=True).eval()
+    with torch.no_grad():
+        grid = model.grid(out, mask, out, mask)
+        flipped = out.clone()
+        flipped[..., -1] = 1 - flipped[..., -1]
+        assert grid.shape == (1, 1)
+        assert not torch.allclose(grid, model.grid(flipped, mask, out, mask))
