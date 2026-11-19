@@ -25,6 +25,14 @@ scores stay comparable with a run without them. With
 every epoch, are trained on, so a large store costs the same steps and host
 memory as a small one; their features are then read per epoch from the cache
 (``train.feature_cache`` should be set).
+
+``train.enroll`` fine-tunes ``train.init_checkpoint`` on one candidate pool (a
+CSV with ``player_id``, ``sgf_content`` and ``color``, like a mock set's
+``candidates.csv``): every candidate becomes one more ArcFace class, its weight
+row initialised from the starting encoder's mean gallery embedding. The run is
+then ``train.steps`` steps long, and ``train.enroll_batch`` games of every batch
+come from the gallery (candidates drawn uniformly), the rest from the usual
+training games. A model tuned on one pool must only answer that pool.
 """
 
 from __future__ import annotations
@@ -35,6 +43,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+import pandas as pd
 import torch
 import torch.nn.functional as F
 from torch import nn
@@ -45,7 +54,7 @@ from ..models.training import lr_factor, split_holdout
 from ..splits import load_splits
 from ..utils.device import resolve_device
 from ..utils.logging import get_logger
-from .evaluation import EvalGames
+from .evaluation import EvalGames, GameBatch
 from .features import store_features
 from .inference import embed_games, save_checkpoint
 from .model import PAD, MoveSequenceModel, pad_games
@@ -152,6 +161,54 @@ def within_handicap(cfg, store: GameStore) -> np.ndarray:
         store.root,
     )
     return even
+
+
+@dataclass
+class Enrolment:
+    """Gallery games of one candidate pool, trained as classes after all others."""
+
+    player_ids: np.ndarray
+    games: GameBatch
+    owner: np.ndarray
+
+    @property
+    def n_players(self) -> int:
+        return len(self.player_ids)
+
+
+def enrolment(cfg, exact_features: int, max_moves: int) -> Enrolment | None:
+    """The pool of ``train.enroll``, or None when it is unset."""
+    if cfg.dotted("train.enroll", None) is None:
+        return None
+    path = cfg.get_path("train.enroll")
+    candidates = pd.read_csv(path)
+    missing = {"player_id", "sgf_content", "color"} - set(candidates.columns)
+    if missing:
+        raise ValueError(f"{path} lacks the columns {sorted(missing)}")
+    candidates = candidates.sort_values("player_id", kind="stable")
+    player_ids, owner = np.unique(candidates["player_id"].to_numpy(), return_inverse=True)
+    games = GameBatch.from_sgfs(
+        candidates["sgf_content"].tolist(),
+        candidates["color"].tolist(),
+        exact_features,
+        max_moves,
+    )
+    return Enrolment(player_ids, games, owner)
+
+
+@torch.no_grad()
+def add_enrolled_classes(model: MoveSequenceModel, enrolled: Enrolment, **embed_kwargs) -> None:
+    """Append one ArcFace class per candidate, at its mean gallery embedding.
+
+    The rows are scaled to the median norm of the existing ones: the head only
+    looks at directions, but the norm sets how fast AdamW turns a row.
+    """
+    embeddings = F.normalize(torch.from_numpy(enrolled.games.embed(model, **embed_kwargs)), dim=-1)
+    owner = torch.from_numpy(enrolled.owner)
+    means = torch.zeros(enrolled.n_players, embeddings.shape[1]).index_add_(0, owner, embeddings)
+    old = model.identity_head.weight
+    rows = F.normalize(means, dim=-1) * old.norm(dim=1).median().cpu()
+    model.identity_head.weight = nn.Parameter(torch.cat([old, rows.to(old)]))
 
 
 def _join(arrays: list[np.ndarray]) -> np.ndarray:
@@ -272,6 +329,23 @@ def train_moveseq(cfg) -> Path:
         model.load_state_dict(checkpoint["state"])
         log.info("weights initialised from %s", init)
     max_moves, version = model.max_moves, model.exact_features
+    embed_kwargs = {
+        "batch_size": cfg.dotted("eval.embedding_batch_size", 256),
+        "amp": cfg.dotted("train.amp", True),
+    }
+    enrolled = enrolment(cfg, version, max_moves)
+    if enrolled is not None:
+        if init is None:
+            raise ValueError("train.enroll needs train.init_checkpoint to start from")
+        add_enrolled_classes(model, enrolled, **embed_kwargs)
+        log.info(
+            "enrolled %d candidates (%d gallery games) of %s as classes %d..%d",
+            enrolled.n_players,
+            len(enrolled.owner),
+            cfg.get_path("train.enroll"),
+            n_classes,
+            n_classes + enrolled.n_players - 1,
+        )
     log.info(
         "move-sequence model: %d parameters, %d games of %d players, %d held out",
         sum(p.numel() for p in model.parameters()),
@@ -367,10 +441,6 @@ def train_moveseq(cfg) -> Path:
     if eval_every:
         paths = LocalEvalSet.at(cfg.get_path("eval.out_dir"), cfg.dotted("eval.run_on", "val"))
         eval_games = EvalGames.load(paths, version, max_moves)
-    embed_kwargs = {
-        "batch_size": cfg.dotted("eval.embedding_batch_size", 256),
-        "amp": cfg.dotted("train.amp", True),
-    }
 
     def holdout_top1(model: MoveSequenceModel) -> float:
         if not len(val_rows):
@@ -386,6 +456,13 @@ def train_moveseq(cfg) -> Path:
         with torch.no_grad():
             predicted = model.logits(torch.from_numpy(embeddings).to(device)).argmax(1)
         return float((predicted.cpu().numpy() == classes[player[val_rows]]).mean())
+
+    def gallery_top1(model: MoveSequenceModel) -> float:
+        """Share of gallery games the head gives to their own candidate (memorisation)."""
+        embeddings = enrolled.games.embed(model, **embed_kwargs)
+        with torch.no_grad():
+            predicted = model.logits(torch.from_numpy(embeddings).to(device)).argmax(1)
+        return float((predicted.cpu().numpy() == n_classes + enrolled.owner).mean())
 
     # ---- optimisation -------------------------------------------------------
     batch_size = cfg.dotted("train.batch_size", 128)
@@ -415,6 +492,34 @@ def train_moveseq(cfg) -> Path:
         )
     epochs = cfg.dotted("train.epochs", 12)
     steps_per_epoch = n_train // batch_size
+    if enrolled is not None:
+        if sampler is not None:
+            raise ValueError("train.enroll does not work with train.proto")
+        steps = cfg.dotted("train.steps", None)
+        if not isinstance(steps, int) or steps <= 0:
+            raise ValueError(f"train.enroll needs train.steps > 0, got {steps!r}")
+        enroll_batch = cfg.dotted("train.enroll_batch", None) or batch_size // 2
+        if not 0 < enroll_batch < batch_size:
+            raise ValueError(f"train.enroll_batch must be 1..{batch_size - 1}, got {enroll_batch}")
+        epochs, steps_per_epoch = 1, steps
+        gallery_moves = torch.from_numpy(enrolled.games.moves).to(device)
+        gallery_black = torch.from_numpy(enrolled.games.black).to(device)
+        gallery_handicap = torch.from_numpy(enrolled.games.handicap).to(device)
+        gallery_target = torch.from_numpy(n_classes + enrolled.owner).to(device)
+        gallery_features = None
+        if features is not None:
+            gallery_features = torch.from_numpy(enrolled.games.features).to(device)
+        counts = np.bincount(enrolled.owner, minlength=enrolled.n_players)
+        gallery_start = torch.from_numpy(np.cumsum(counts) - counts).to(device)
+        gallery_count = torch.from_numpy(counts).to(device)
+        log.info(
+            "%d steps of %d training + %d gallery games",
+            steps,
+            batch_size - enroll_batch,
+            enroll_batch,
+        )
+    elif cfg.dotted("train.steps", None) is not None:
+        raise ValueError("train.steps is only for train.enroll")
     if steps_per_epoch == 0:
         raise ValueError(f"{n_train} games do not fill one batch of {batch_size}")
     total_steps = steps_per_epoch * epochs
@@ -470,24 +575,42 @@ def train_moveseq(cfg) -> Path:
         started = time.time()
         running = 0.0
         for i in range(steps_per_epoch):
-            if sampler is None:
-                index = order[i * batch_size : (i + 1) * batch_size]
+            if enrolled is not None:
+                index = torch.randint(
+                    n_train, (batch_size - enroll_batch,), device=device, generator=generator
+                )
+                who = torch.randint(
+                    enrolled.n_players, (enroll_batch,), device=device, generator=generator
+                )
+                within = torch.rand(enroll_batch, device=device, generator=generator)
+                picked = gallery_start[who] + (within * gallery_count[who]).long()
+                batch_moves = torch.cat([moves[index], gallery_moves[picked]]).long()
+                batch_black = torch.cat([black[index], gallery_black[picked]])
+                batch_handicap = torch.cat([handicap[index], gallery_handicap[picked]])
+                batch_target = torch.cat([target[index], gallery_target[picked]])
             else:
-                index = torch.from_numpy(sampler.sample()).to(device)
-            batch_moves = moves[index].long()
+                if sampler is None:
+                    index = order[i * batch_size : (i + 1) * batch_size]
+                else:
+                    index = torch.from_numpy(sampler.sample()).to(device)
+                batch_moves = moves[index].long()
+                batch_black, batch_handicap = black[index], handicap[index]
+                batch_target = target[index]
             length = int((batch_moves != PAD).sum(1).max())
             batch_moves = batch_moves[:, :length]
             batch_features = None
             if features is not None:
                 batch_features = features[index.cpu()][:, :length].to(device)
-            d4 = torch.randint(8, (len(index),), device=device) if use_d4 else None
+                if enrolled is not None:
+                    batch_features = torch.cat(
+                        [batch_features, gallery_features[picked][:, :length]]
+                    )
+            d4 = torch.randint(8, (len(batch_moves),), device=device) if use_d4 else None
             with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
                 embeddings = model.encode(
-                    batch_moves, black[index], handicap[index], batch_features, d4
+                    batch_moves, batch_black, batch_handicap, batch_features, d4
                 )
-            loss = arcface_weight * criterion(
-                model.logits(embeddings, target[index]), target[index]
-            )
+            loss = arcface_weight * criterion(model.logits(embeddings, batch_target), batch_target)
             if sampler is not None and proto_weight:
                 loss = loss + proto_weight * prototype_loss(
                     embeddings, proto_games, proto_temperature
@@ -515,6 +638,8 @@ def train_moveseq(cfg) -> Path:
         scored = model if average is None else average.model
         line = f"epoch {epoch} done in {time.time() - started:.0f}s: loss {running:.3f}"
         line += f", holdout top1 {holdout_top1(scored):.4f}"
+        if enrolled is not None:
+            line += f", gallery top1 {gallery_top1(scored):.4f}"
         if eval_games is not None and (epoch % eval_every == 0 or epoch == epochs):
             result = eval_games.result(
                 eval_games.scores(scored, embed=embed_kwargs, **backend_kwargs(cfg))
@@ -529,6 +654,9 @@ def train_moveseq(cfg) -> Path:
 
     out = cfg.get_path("train.checkpoint", "runs/moveseq/final.pt")
     final = model if average is None else average.model
-    save_checkpoint(out, final, {"epoch": epochs, "config": dict(cfg)})
+    extra_info = {"epoch": epochs, "config": dict(cfg)}
+    if enrolled is not None:
+        extra_info["enrolled"] = enrolled.player_ids.tolist()
+    save_checkpoint(out, final, extra_info)
     log.info("checkpoint written to %s", out)
     return out
