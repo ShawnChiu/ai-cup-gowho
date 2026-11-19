@@ -499,3 +499,78 @@ def test_max_handicap_needs_the_hd_column(cfg):
     cfg["train"]["max_handicap"] = 1
     with pytest.raises(ValueError, match="hd column"):
         within_handicap(cfg, store)
+
+
+def _pool(path, n_players=3, games_each=2):
+    """A candidates.csv of ``n_players`` unseen players."""
+    rows = [
+        {
+            "player_id": f"c{p}",
+            "sgf_content": moves_to_sgf(_spread_game(20 + p * games_each + g)),
+            "color": "B" if g % 2 == 0 else "W",
+        }
+        for p in range(n_players)
+        for g in range(games_each)
+    ]
+    pd.DataFrame(rows[::-1]).to_csv(path, index=False)
+    return path
+
+
+def test_enroll_appends_candidates_at_their_mean_embedding(cfg, tmp_path):
+    first = train_moveseq(cfg)
+    start = load_checkpoint(first, torch.device("cpu"))
+    cfg["train"].update(
+        {
+            "init_checkpoint": str(first),
+            "enroll": str(_pool(tmp_path / "candidates.csv")),
+            "steps": 2,
+            "batch_size": 4,
+            "learning_rate": 0.0,
+            "lr_schedule": "none",
+            "d4": False,
+            "checkpoint": str(tmp_path / "enrolled" / "final.pt"),
+        }
+    )
+    output = train_moveseq(cfg)
+    tuned = load_checkpoint(output, torch.device("cpu"))
+    head = tuned.identity_head.weight.detach()
+    assert head.shape == (2 + 3, 16)
+    # Zero learning rate: the old classes are untouched, the new rows are the inits.
+    torch.testing.assert_close(head[:2], start.identity_head.weight)
+    candidates = pd.read_csv(tmp_path / "candidates.csv").sort_values("player_id")
+    for k, (player_id, games) in enumerate(candidates.groupby("player_id", sort=True)):
+        e = encode_sgfs(start, games["sgf_content"].tolist(), games["color"].tolist())
+        e = e / np.linalg.norm(e, axis=1, keepdims=True)
+        direction = torch.nn.functional.normalize(head[2 + k], dim=0).numpy()
+        assert direction @ (e.mean(0) / np.linalg.norm(e.mean(0))) > 0.999, player_id
+    assert torch.load(output, weights_only=False)["enrolled"] == ["c0", "c1", "c2"]
+
+
+def test_enroll_trains_on_the_gallery(cfg, tmp_path):
+    first = train_moveseq(cfg)
+    cfg["train"].update(
+        {
+            "init_checkpoint": str(first),
+            "enroll": str(_pool(tmp_path / "candidates.csv")),
+            "steps": 3,
+            "batch_size": 4,
+            "enroll_batch": 3,
+            "checkpoint": str(tmp_path / "enrolled" / "final.pt"),
+        }
+    )
+    tuned = load_checkpoint(train_moveseq(cfg), torch.device("cpu"))
+    start = load_checkpoint(first, torch.device("cpu"))
+    assert not torch.equal(tuned.identity_head.weight[:2], start.identity_head.weight)
+
+
+def test_enroll_needs_a_start_and_a_length(cfg, tmp_path):
+    first = train_moveseq(cfg)
+    cfg["train"]["steps"] = 2
+    with pytest.raises(ValueError, match="only for train.enroll"):
+        train_moveseq(cfg)
+    cfg["train"]["enroll"] = str(_pool(tmp_path / "candidates.csv"))
+    with pytest.raises(ValueError, match="init_checkpoint"):
+        train_moveseq(cfg)
+    cfg["train"].update({"init_checkpoint": str(first), "steps": None})
+    with pytest.raises(ValueError, match="needs train.steps"):
+        train_moveseq(cfg)
