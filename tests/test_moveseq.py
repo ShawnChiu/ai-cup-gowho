@@ -22,6 +22,7 @@ from gowho.moveseq.training import (  # noqa: E402
     PlayerBatches,
     WeightAverage,
     extra_games,
+    next_move_logits,
     prototype_loss,
     train_moveseq,
     within_handicap,
@@ -573,4 +574,93 @@ def test_enroll_needs_a_start_and_a_length(cfg, tmp_path):
         train_moveseq(cfg)
     cfg["train"].update({"init_checkpoint": str(first), "steps": None})
     with pytest.raises(ValueError, match="needs train.steps"):
+        train_moveseq(cfg)
+
+
+def test_causal_tokens_ignore_later_moves():
+    model = MoveSequenceModel(3, exact_features=1, **SMALL).eval()
+    game = _fighting_game(seed=3, n_moves=30)
+    changed = game.copy()
+    changed[20:] = _fighting_game(seed=4, n_moves=30)[20:]
+    black, handicap = torch.tensor([True, True]), torch.tensor([False, False])
+    moves = torch.from_numpy(pad_games([game, changed], 40)).long()
+    features = torch.from_numpy(move_features([game, changed], 1, 40))
+    with torch.no_grad():
+        causal, _ = model.encode_tokens(moves, black, handicap, features, causal=True)
+        full, _ = model.encode_tokens(moves, black, handicap, features)
+    torch.testing.assert_close(causal[0, :20], causal[1, :20])
+    assert not torch.allclose(full[0, :20], full[1, :20])
+
+
+def test_encode_is_the_mean_of_the_players_tokens():
+    model = MoveSequenceModel(3, exact_features=1, **SMALL).eval()
+    games = [_spread_game(0), _spread_game(1)[:25]]
+    moves = torch.from_numpy(pad_games(games, 40)).long()
+    features = torch.from_numpy(move_features(games, 1, 40))
+    black, handicap = torch.tensor([True, False]), torch.tensor([False, True])
+    with torch.no_grad():
+        hidden, mine = model.encode_tokens(moves, black, handicap, features)
+        weight = mine.float()[..., None]
+        expected = model.out_norm((hidden * weight).sum(1) / weight.sum(1))
+        torch.testing.assert_close(model.encode(moves, black, handicap, features), expected)
+
+
+def test_next_move_targets_are_the_following_moves():
+    model = MoveSequenceModel(3, exact_features=0, **SMALL).eval()
+    head = torch.nn.Linear(16, 361)
+    games = [_spread_game(0)[:10], _spread_game(1)[:6]]
+    moves = torch.from_numpy(pad_games(games, 12)).long()
+    logits, played = next_move_logits(
+        model, head, moves, torch.tensor([True, False]), torch.tensor([False, False])
+    )
+    assert logits.shape == (9 + 5, 361)
+    np.testing.assert_array_equal(
+        played.numpy(), np.concatenate([games[0][1:], games[1][1:]]).astype(np.int64)
+    )
+
+
+def test_next_move_pretraining_then_arcface_init(cfg, tmp_path):
+    cfg["train"].update(
+        {
+            "objective": "nextmove",
+            "d4": False,
+            "checkpoint_hours": 1e-9,
+            "min_hourly_gain": 2.0,
+            "checkpoint": str(tmp_path / "pre" / "final.pt"),
+        }
+    )
+    pre = train_moveseq(cfg)
+    # Two checks are needed before a gain can be measured; a gain of 2 is never met.
+    assert (tmp_path / "ckpt" / "hour_01.pt").exists()
+    assert (tmp_path / "ckpt" / "hour_02.pt").exists()
+    assert not (tmp_path / "ckpt" / "hour_03.pt").exists()
+    assert torch.load(pre, weights_only=False)["objective"] == "nextmove"
+    start = load_checkpoint(pre, torch.device("cpu")).state_dict()
+    cfg["train"].update(
+        {
+            "objective": "arcface",
+            "init_checkpoint": str(pre),
+            "epochs": 1,
+            "learning_rate": 0.0,
+            "lr_schedule": "none",
+            "checkpoint": str(tmp_path / "arc" / "final.pt"),
+        }
+    )
+    tuned = load_checkpoint(train_moveseq(cfg), torch.device("cpu")).state_dict()
+    for key, value in start.items():
+        torch.testing.assert_close(tuned[key], value)
+
+
+def test_next_move_pretraining_stops_at_max_hours(cfg, tmp_path):
+    cfg["train"].update({"objective": "nextmove", "d4": False, "max_hours": 0.0})
+    train_moveseq(cfg)
+    assert not (tmp_path / "ckpt" / "epoch_001.pt").exists()
+
+
+def test_next_move_pretraining_rejects_d4(cfg):
+    cfg["train"]["objective"] = "nextmove"
+    with pytest.raises(ValueError, match="without train.proto and train.d4"):
+        train_moveseq(cfg)
+    cfg["train"]["objective"] = "both"
+    with pytest.raises(ValueError, match="arcface or nextmove"):
         train_moveseq(cfg)

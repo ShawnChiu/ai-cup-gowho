@@ -235,6 +235,7 @@ class MoveSequenceModel(nn.Module):
         handicap: torch.Tensor,
         features: torch.Tensor | None = None,
         d4: torch.Tensor | None = None,
+        causal: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Encoder outputs before pooling and which of them :meth:`encode` averages.
 
@@ -250,6 +251,7 @@ class MoveSequenceModel(nn.Module):
                 model was built with ``exact_features``. Always computed on the
                 **untransformed** game -- ``d4`` permutes the windows here.
             d4: ``(batch,)`` long in 0..7, a board symmetry per game, or None.
+            causal: let each move attend only to itself and earlier moves.
         """
         batch, length = moves.shape
         if length > self.max_moves:
@@ -281,7 +283,10 @@ class MoveSequenceModel(nn.Module):
         keep = valid
         if self.training and self.token_dropout > 0:
             keep = valid & (torch.rand(batch, length, device=moves.device) > self.token_dropout)
-        hidden = self.tf(x, src_key_padding_mask=~keep)
+        mask = None
+        if causal:
+            mask = torch.ones(length, length, dtype=torch.bool, device=moves.device).triu(1)
+        hidden = self.tf(x, mask=mask, src_key_padding_mask=~keep)
         return hidden, keep & mine
 
     def logits(self, embeddings: torch.Tensor, targets: torch.Tensor | None = None) -> torch.Tensor:

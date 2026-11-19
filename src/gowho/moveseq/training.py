@@ -295,6 +295,28 @@ class WeightAverage:
             mine.copy_(theirs)
 
 
+N_POINTS = 361
+
+
+def next_move_logits(
+    model: MoveSequenceModel,
+    head: nn.Module,
+    moves: torch.Tensor,
+    black: torch.Tensor,
+    handicap: torch.Tensor,
+    features: torch.Tensor | None = None,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Logits over the 361 points for every move after the first, and the moves played.
+
+    The encoder runs with a causal mask, so the output at move ``t`` has seen moves
+    ``0..t`` only; both players' moves are predicted.
+    """
+    hidden, _ = model.encode_tokens(moves, black, handicap, features, causal=True)
+    target = moves[:, 1:]
+    ok = (target != PAD) & (moves[:, :-1] != PAD)
+    return head(hidden[:, :-1][ok]).float(), target[ok].long()
+
+
 def train_moveseq(cfg) -> Path:
     log = get_logger()
     device = resolve_device(cfg.dotted("train.device", "auto"))
@@ -317,6 +339,17 @@ def train_moveseq(cfg) -> Path:
     n_classes = len(train_players) + (extra.n_players if extra is not None else 0)
 
     model = build_model(cfg, n_classes).to(device)
+    objective = cfg.dotted("train.objective", "arcface")
+    if objective not in ("arcface", "nextmove"):
+        raise ValueError(f"train.objective must be arcface or nextmove, got {objective!r}")
+    next_head = None
+    if objective == "nextmove":
+        if cfg.dotted("train.proto.players", 0) or cfg.dotted("train.d4", False):
+            raise ValueError("train.objective=nextmove works without train.proto and train.d4")
+        if cfg.dotted("train.ema_decay", None) is not None:
+            raise ValueError("train.objective=nextmove does not keep a weight average")
+        dim = model.kwargs["dim"]
+        next_head = nn.Sequential(nn.LayerNorm(dim), nn.Linear(dim, N_POINTS)).to(device)
     init = cfg.dotted("train.init_checkpoint", None)
     if init is not None:
         checkpoint = torch.load(
@@ -464,6 +497,36 @@ def train_moveseq(cfg) -> Path:
             predicted = model.logits(torch.from_numpy(embeddings).to(device)).argmax(1)
         return float((predicted.cpu().numpy() == n_classes + enrolled.owner).mean())
 
+    def holdout_next_move(model: MoveSequenceModel) -> float:
+        """Top-1 accuracy of the next move on the held-out games."""
+        if not len(val_rows):
+            return float("nan")
+        was_training = model.training
+        model.eval()
+        hit = total = 0
+        batch = embed_kwargs["batch_size"]
+        with torch.no_grad():
+            for start in range(0, len(val_rows), batch):
+                part = slice(start, start + batch)
+                chunk = torch.from_numpy(val_moves[part]).to(device).long()
+                length = int((chunk != PAD).sum(1).max())
+                chunk_features = None
+                if val_features is not None:
+                    chunk_features = torch.from_numpy(val_features[part][:, :length]).to(device)
+                with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
+                    logits, played = next_move_logits(
+                        model,
+                        next_head,
+                        chunk[:, :length],
+                        torch.from_numpy(is_black[val_rows][part]).to(device),
+                        torch.from_numpy(is_handicap[val_rows][part]).to(device),
+                        chunk_features,
+                    )
+                hit += int((logits.argmax(1) == played).sum())
+                total += len(played)
+        model.train(was_training)
+        return hit / max(total, 1)
+
     # ---- optimisation -------------------------------------------------------
     batch_size = cfg.dotted("train.batch_size", 128)
     proto_players = cfg.dotted("train.proto.players", 0)
@@ -523,8 +586,11 @@ def train_moveseq(cfg) -> Path:
     if steps_per_epoch == 0:
         raise ValueError(f"{n_train} games do not fill one batch of {batch_size}")
     total_steps = steps_per_epoch * epochs
+    parameters = list(model.parameters())
+    if next_head is not None:
+        parameters += list(next_head.parameters())
     optimizer = torch.optim.AdamW(
-        model.parameters(),
+        parameters,
         lr=cfg.dotted("train.learning_rate", 5e-4),
         weight_decay=cfg.dotted("train.weight_decay", 0.01),
     )
@@ -539,6 +605,11 @@ def train_moveseq(cfg) -> Path:
         ),
     )
     use_amp = cfg.dotted("train.amp", True) and device.type == "cuda"
+    # nextmove only: stop after max_hours, or once the held-out next-move top-1
+    # gained less than min_hourly_gain since the previous check (every checkpoint_hours).
+    max_hours = cfg.dotted("train.max_hours", None)
+    every_hours = cfg.dotted("train.checkpoint_hours", 1.0)
+    min_gain = cfg.dotted("train.min_hourly_gain", None)
     use_d4 = cfg.dotted("train.d4", False)
     grad_clip = cfg.dotted("train.grad_clip", 1.0)
     log_every = cfg.dotted("train.log_every", 500)
@@ -565,6 +636,8 @@ def train_moveseq(cfg) -> Path:
             np.take(extra_features, pick, axis=0, out=features_np[n_own:], mode="clip")
 
     step = 0
+    run_started = time.time()
+    next_check, accuracies, stop = every_hours, [], False
     for epoch in range(1, epochs + 1):
         if subset_rng is not None and epoch > 1:
             started = time.time()
@@ -606,11 +679,20 @@ def train_moveseq(cfg) -> Path:
                         [batch_features, gallery_features[picked][:, :length]]
                     )
             d4 = torch.randint(8, (len(batch_moves),), device=device) if use_d4 else None
-            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
-                embeddings = model.encode(
-                    batch_moves, batch_black, batch_handicap, batch_features, d4
+            if next_head is not None:
+                with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
+                    logits, played = next_move_logits(
+                        model, next_head, batch_moves, batch_black, batch_handicap, batch_features
+                    )
+                loss = criterion(logits, played)
+            else:
+                with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
+                    embeddings = model.encode(
+                        batch_moves, batch_black, batch_handicap, batch_features, d4
+                    )
+                loss = arcface_weight * criterion(
+                    model.logits(embeddings, batch_target), batch_target
                 )
-            loss = arcface_weight * criterion(model.logits(embeddings, batch_target), batch_target)
             if sampler is not None and proto_weight:
                 loss = loss + proto_weight * prototype_loss(
                     embeddings, proto_games, proto_temperature
@@ -635,6 +717,40 @@ def train_moveseq(cfg) -> Path:
                     scheduler.get_last_lr()[0],
                     (i + 1) / (time.time() - started),
                 )
+            if next_head is None:
+                continue
+            hours = (time.time() - run_started) / 3600
+            if every_hours and hours >= next_check:
+                accuracies.append(holdout_next_move(model))
+                save_checkpoint(
+                    checkpoint_dir / f"hour_{len(accuracies):02d}.pt",
+                    model,
+                    {"epoch": epoch, "step": step, "next_move_top1": accuracies[-1]},
+                )
+                log.info("%.2fh step %d: held-out next-move top1 %.4f", hours, step, accuracies[-1])
+                next_check += every_hours
+                if min_gain is not None and len(accuracies) >= 2:
+                    stop = accuracies[-1] - accuracies[-2] < min_gain
+                    if stop:
+                        log.info(
+                            "top1 gained less than %g since the last check: stopping", min_gain
+                        )
+            if max_hours is not None and hours >= max_hours:
+                log.info("%.2fh reached train.max_hours=%g: stopping", hours, max_hours)
+                stop = True
+            if stop:
+                break
+        if next_head is not None:
+            log.info(
+                "epoch %d done in %.0fs: loss %.3f, held-out next-move top1 %.4f",
+                epoch,
+                time.time() - started,
+                running,
+                holdout_next_move(model),
+            )
+            if stop:
+                break
+            continue
         scored = model if average is None else average.model
         line = f"epoch {epoch} done in {time.time() - started:.0f}s: loss {running:.3f}"
         line += f", holdout top1 {holdout_top1(scored):.4f}"
@@ -654,7 +770,11 @@ def train_moveseq(cfg) -> Path:
 
     out = cfg.get_path("train.checkpoint", "runs/moveseq/final.pt")
     final = model if average is None else average.model
-    extra_info = {"epoch": epochs, "config": dict(cfg)}
+    extra_info = {
+        "epoch": epoch if next_head is not None else epochs,
+        "objective": objective,
+        "config": dict(cfg),
+    }
     if enrolled is not None:
         extra_info["enrolled"] = enrolled.player_ids.tolist()
     save_checkpoint(out, final, extra_info)
