@@ -282,6 +282,11 @@ def train_moveseq(cfg) -> Path:
     always_prefix = cfg.dotted("train.extra_always_prefix", None)
     subset_rng = None
     always = drawn_from = None
+    if always_prefix is not None and not isinstance(always_prefix, str):
+        # ``--set train.extra_always_prefix=old:`` reads as the mapping {"old": None}.
+        raise ValueError(
+            f"train.extra_always_prefix must be a string (quote it), got {always_prefix!r}"
+        )
     if always_prefix and not per_epoch:
         raise ValueError("train.extra_always_prefix needs train.extra_games_per_epoch")
     if per_epoch:

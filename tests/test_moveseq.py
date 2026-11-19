@@ -473,6 +473,11 @@ def test_extra_always_prefix_trains_those_players_every_epoch(cfg, tmp_path):
     cfg["train"]["extra_games_per_epoch"] = 5
     with pytest.raises(ValueError, match="extra_games_per_epoch must be 1..4"):
         train_moveseq(cfg)
+    cfg["train"]["extra_games_per_epoch"] = 2
+    cfg["train"]["extra_always_prefix"] = {"old": None}
+    with pytest.raises(ValueError, match="must be a string"):
+        train_moveseq(cfg)
+    cfg["train"]["extra_always_prefix"] = "old:"
     cfg["train"]["extra_games_per_epoch"] = None
     with pytest.raises(ValueError, match="needs train.extra_games_per_epoch"):
         train_moveseq(cfg)
