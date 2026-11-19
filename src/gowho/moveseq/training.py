@@ -24,7 +24,9 @@ scores stay comparable with a run without them. With
 ``train.extra_games_per_epoch`` only that many of their games, drawn afresh
 every epoch, are trained on, so a large store costs the same steps and host
 memory as a small one; their features are then read per epoch from the cache
-(``train.feature_cache`` should be set).
+(``train.feature_cache`` should be set). ``train.extra_always_prefix`` exempts
+the external players whose id starts with it from the draw: all their games
+are trained on every epoch, and the draw covers the other external games.
 """
 
 from __future__ import annotations
@@ -129,6 +131,18 @@ def extra_games(cfg, first_class: int, seed: int) -> ExtraGames | None:
     classes[chosen] = first_class + np.arange(len(chosen))
     rows = np.flatnonzero(classes[player] >= 0)
     return ExtraGames(store, rows, classes[player[rows]], len(chosen))
+
+
+def draw_extra(
+    rng: np.random.Generator, drawn_from: np.ndarray, per_epoch: int, always: np.ndarray
+) -> np.ndarray:
+    """Sorted positions of one epoch: ``always`` plus ``per_epoch`` of ``drawn_from``.
+
+    With every external game in ``drawn_from`` and none in ``always`` this is the
+    same draw as before ``train.extra_always_prefix`` existed.
+    """
+    chosen = drawn_from[rng.choice(len(drawn_from), per_epoch, replace=False)]
+    return np.sort(np.concatenate([always, chosen]))
 
 
 def _join(arrays: list[np.ndarray]) -> np.ndarray:
@@ -265,11 +279,26 @@ def train_moveseq(cfg) -> Path:
         )
 
     per_epoch = cfg.dotted("train.extra_games_per_epoch", None) if extra is not None else None
+    always_prefix = cfg.dotted("train.extra_always_prefix", None)
     subset_rng = None
+    always = drawn_from = None
+    if always_prefix and not per_epoch:
+        raise ValueError("train.extra_always_prefix needs train.extra_games_per_epoch")
     if per_epoch:
-        if not isinstance(per_epoch, int) or not 0 < per_epoch <= len(extra.rows):
+        always = np.zeros(0, dtype=np.int64)
+        drawn_from = np.arange(len(extra.rows))
+        if always_prefix:
+            owner = extra.store.meta["player_id"].to_numpy()[extra.rows]
+            keep = np.char.startswith(owner.astype(str), str(always_prefix))
+            always, drawn_from = np.flatnonzero(keep), np.flatnonzero(~keep)
+            log.info(
+                "%d external games of players %s* are trained every epoch",
+                len(always),
+                always_prefix,
+            )
+        if not isinstance(per_epoch, int) or not 0 < per_epoch <= len(drawn_from):
             raise ValueError(
-                f"train.extra_games_per_epoch must be 1..{len(extra.rows)}, got {per_epoch!r}"
+                f"train.extra_games_per_epoch must be 1..{len(drawn_from)}, got {per_epoch!r}"
             )
         if cfg.dotted("train.proto.players", 0):
             raise ValueError("train.extra_games_per_epoch does not work with train.proto")
@@ -280,7 +309,7 @@ def train_moveseq(cfg) -> Path:
         """Positions into ``extra.rows`` trained on this epoch (all without a subset)."""
         if subset_rng is None:
             return np.arange(len(extra.rows))
-        return np.sort(subset_rng.choice(len(extra.rows), per_epoch, replace=False))
+        return draw_extra(subset_rng, drawn_from, per_epoch, always)
 
     # ---- training games, on the device -------------------------------------
     def pack(source: GameStore, game_rows: np.ndarray) -> np.ndarray:

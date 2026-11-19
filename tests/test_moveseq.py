@@ -21,6 +21,7 @@ from gowho.moveseq.model import PAD, MoveSequenceModel, pad_games  # noqa: E402
 from gowho.moveseq.training import (  # noqa: E402
     PlayerBatches,
     WeightAverage,
+    draw_extra,
     extra_games,
     prototype_loss,
     train_moveseq,
@@ -438,6 +439,42 @@ def test_extra_games_per_epoch_trains_every_external_player(cfg, tmp_path):
     cfg["train"]["extra_games_per_epoch"] = 2
     cfg["train"]["proto"] = {"players": 2, "games_per_player": 2}
     with pytest.raises(ValueError, match="does not work with train.proto"):
+        train_moveseq(cfg)
+
+
+def test_draw_extra_keeps_the_old_draw_and_adds_always():
+    rows = np.arange(10)
+    old = np.sort(np.random.default_rng([8, 49]).choice(10, 4, replace=False))
+    none = np.zeros(0, dtype=np.int64)
+    assert np.array_equal(draw_extra(np.random.default_rng([8, 49]), rows, 4, none), old)
+    # The always group sits after the drawn games, so the draw among them is unchanged.
+    picked = draw_extra(np.random.default_rng([8, 49]), rows, 4, np.array([10, 11]))
+    assert np.array_equal(picked, np.concatenate([old, [10, 11]]))
+
+
+def test_extra_always_prefix_trains_those_players_every_epoch(cfg, tmp_path):
+    root = _external_store(tmp_path / "fox")
+    meta = pd.read_parquet(root / "meta.parquet")
+    meta.loc[meta["player_idx"] == 2, "player_id"] = "old:p2"
+    meta.to_parquet(root / "meta.parquet", index=False)
+    cfg["train"].update(
+        {
+            "extra_store": str(root),
+            "extra_players": "all",
+            "extra_games_per_epoch": 2,
+            "extra_always_prefix": "old:",
+            "epochs": 2,
+            "d4": False,
+        }
+    )
+    model = load_checkpoint(train_moveseq(cfg), torch.device("cpu"))
+    assert model.identity_head.weight.shape == (2 + 3, 16)
+    # Four games are drawn from, so five would be too many.
+    cfg["train"]["extra_games_per_epoch"] = 5
+    with pytest.raises(ValueError, match="extra_games_per_epoch must be 1..4"):
+        train_moveseq(cfg)
+    cfg["train"]["extra_games_per_epoch"] = None
+    with pytest.raises(ValueError, match="needs train.extra_games_per_epoch"):
         train_moveseq(cfg)
 
 
