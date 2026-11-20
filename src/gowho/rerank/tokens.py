@@ -45,12 +45,12 @@ def own_move_tokens(
         with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
             hidden, own = encoder.encode_tokens(m, b, h, f)
         hidden = hidden.to(torch.float16)
+        other = (m != PAD) & ~own
         if to_cpu:
-            hidden, own = hidden.cpu(), own.cpu()
+            hidden, own, other = hidden.cpu(), own.cpu(), other.cpu()
         if not opponent:
             out.extend(hidden[i][own[i]] for i in range(len(m)))
             continue
-        other = (m != PAD) & ~own
         for i in range(len(m)):
             mine, theirs = hidden[i][own[i]], hidden[i][other[i]]
             out.append(
