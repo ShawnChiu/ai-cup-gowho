@@ -10,8 +10,12 @@ The submission pipeline that produced the best Public score so far is:
 3. the sequence members are averaged, and CNN and sequence scores are mixed as
    ``(1 - w) * z(cnn) + w * z(seq)`` with a *global* z-score, then rescaled to the
    CNN matrix's standard deviation so the Sinkhorn temperature keeps its meaning;
-4. :func:`sinkhorn_capped` balances questions against candidates (each
-   candidate answers at most one question) and the Top-5 is read off.
+4. optionally, a reranker's scores on each question's top candidates are mixed
+   in (:func:`mix_rerank`);
+5. :func:`sinkhorn_capped` balances questions against candidates (each
+   candidate answers at most one question) and the Top-5 is read off;
+   :func:`sinkhorn_two_slot` lets a candidate take a second question at a cost,
+   for question sets where some players appear twice.
 
 A member file is either an embedding ``.npz`` (``G``, ``Q``, ``owner``,
 ``gblack``, ``qblack``, ``qidx``, ``cids``, ``qids``) or a score ``.npz`` as saved
@@ -155,6 +159,40 @@ def sinkhorn_capped(
     return (kernel + u[:, None] + v[None, :])[:n]
 
 
+def sinkhorn_two_slot(
+    scores: np.ndarray, temperature: float = 0.05, penalty: float | None = None, iters: int = 100
+) -> np.ndarray:
+    """:func:`sinkhorn_capped` with a second, discounted slot per candidate.
+
+    Every candidate becomes two columns of capacity one; the second column's
+    logit is lowered by ``penalty`` (in units of ``scores / temperature``). A
+    candidate's score is the log of its total mass over both slots. ``None`` or
+    ``inf`` is the plain one-slot version.
+    """
+    if penalty is None or np.isinf(penalty):
+        return sinkhorn_capped(scores, temperature, iters)
+    c = scores.shape[1]
+    out = sinkhorn_capped(np.hstack([scores, scores - penalty * temperature]), temperature, iters)
+    return np.logaddexp(out[:, :c], out[:, c:])
+
+
+def mix_rerank(scores: np.ndarray, rerank: np.ndarray, weight: float) -> np.ndarray:
+    """Add a reranker's z-scored scores, keeping the input's standard deviation.
+
+    ``rerank`` is NaN outside each question's reranked candidates. Its finite
+    entries are z-scored over the whole matrix; a missing entry takes the lowest
+    z of its row, so unreranked candidates never overtake reranked ones by the
+    reranker term alone.
+    """
+    finite = np.isfinite(rerank)
+    if not finite.any(axis=1).all():
+        raise ValueError("every question needs at least one reranker score")
+    z = (rerank - rerank[finite].mean()) / rerank[finite].std()
+    row_min = np.min(np.where(finite, z, np.inf), axis=1, keepdims=True)
+    mixed = scores + weight * np.where(finite, z, row_min)
+    return mixed * (scores.std() / mixed.std())
+
+
 def official_points(scores: np.ndarray, truth: np.ndarray) -> np.ndarray:
     """Per-question points: ``exp(-r)`` for the true candidate at rank ``r < 5``."""
     top5 = np.argsort(-scores, axis=1)[:, :5]
@@ -197,8 +235,14 @@ def one_per_player_score(
     truth: np.ndarray,
     samples: Sequence[np.ndarray],
     temperature: float = 0.05,
+    second_slot_penalty: float | None = None,
 ) -> np.ndarray:
     """Mean official points per subset after Sinkhorn on that subset alone."""
     return np.array(
-        [official_points(sinkhorn_capped(scores[s], temperature), truth[s]).mean() for s in samples]
+        [
+            official_points(
+                sinkhorn_two_slot(scores[s], temperature, second_slot_penalty), truth[s]
+            ).mean()
+            for s in samples
+        ]
     )

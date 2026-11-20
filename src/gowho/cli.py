@@ -540,7 +540,7 @@ def apply_run_name(cfg, explicit: set[str]) -> None:
 
 def _ensemble_scores(cfg, tag: str, eval_only: bool):
     """Every configured member scored on file set ``tag``, mixed; plus the reference ids."""
-    from .ensemble import Backend, combine, load_member
+    from .ensemble import Backend, combine, load_member, mix_rerank
 
     backend = Backend(**cfg.dotted("ensemble.backend", {}))
     groups = [
@@ -558,7 +558,15 @@ def _ensemble_scores(cfg, tag: str, eval_only: bool):
     cnn = [(float(g["weight"]), [load(f) for f in g["files"]]) for g in groups]
     seq = [load(f) for f in cfg.dotted("ensemble.seq_files", [])]
     scores = combine(cnn, seq, float(cfg.dotted("ensemble.seq_weight", 0.0)))
+    rerank = cfg.dotted("ensemble.rerank.file", None)
+    if rerank and float(cfg.dotted("ensemble.rerank.weight", 0.0)):
+        scores = mix_rerank(scores, load(rerank), float(cfg.dotted("ensemble.rerank.weight")))
     return scores, qids, cids, first["nq"]
+
+
+def _second_slot_penalty(cfg) -> float | None:
+    penalty = cfg.dotted("ensemble.sinkhorn_second_slot", None)
+    return None if penalty is None else float(penalty)
 
 
 def cmd_ensemble_eval(cfg) -> None:
@@ -578,7 +586,11 @@ def cmd_ensemble_eval(cfg) -> None:
         seed=cfg.dotted("ensemble.eval.seed", 1),
     )
     balanced = one_per_player_score(
-        scores, truth, samples, cfg.dotted("ensemble.sinkhorn_temperature", 0.05)
+        scores,
+        truth,
+        samples,
+        cfg.dotted("ensemble.sinkhorn_temperature", 0.05),
+        _second_slot_penalty(cfg),
     )
     by_size = " ".join(f"{k}:{full[sizes == k].mean():.3f}" for k in (1, 2, 3, 5))
     log.info(
@@ -596,7 +608,7 @@ def cmd_ensemble_submit(cfg) -> None:
     Rows of ``ensemble.submit.base`` that belong to no configured set are kept
     unchanged (e.g. the first test round's questions).
     """
-    from .ensemble import sinkhorn_capped
+    from .ensemble import sinkhorn_two_slot
 
     log = get_logger()
     sub = pd.read_csv(cfg.get_path("ensemble.submit.base"), dtype=str).set_index("question_id")
@@ -605,7 +617,7 @@ def cmd_ensemble_submit(cfg) -> None:
     for tag in cfg.dotted("ensemble.submit.sets"):
         scores, qids, cids, _ = _ensemble_scores(cfg, tag, False)
         if temperature:
-            scores = sinkhorn_capped(scores, temperature)
+            scores = sinkhorn_two_slot(scores, temperature, _second_slot_penalty(cfg))
         top = cids[np.argsort(-scores, axis=1)[:, : len(columns)]]
         changed = int((top[:, 0] != sub.loc[qids, columns[0]].to_numpy()).sum())
         log.info("%s: %d questions, top-1 changed vs base on %d", tag, len(qids), changed)

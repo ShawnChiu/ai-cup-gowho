@@ -10,10 +10,12 @@ from gowho.ensemble import (
     combine,
     embedding_scores,
     load_member,
+    mix_rerank,
     official_points,
     one_per_player_samples,
     one_per_player_score,
     sinkhorn_capped,
+    sinkhorn_two_slot,
 )
 
 #: The default hubness k=30 exceeds these toy galleries' other-player games.
@@ -94,6 +96,39 @@ def test_sinkhorn_capped_balances_rows_and_caps_columns():
         sinkhorn_capped(scores[:, :5])
 
 
+def test_sinkhorn_two_slot_lets_a_candidate_take_two_questions():
+    rng = np.random.default_rng(7)
+    scores = rng.normal(size=(5, 8))
+    scores[:2, 0] += 3  # two questions belong to candidate 0
+    np.testing.assert_array_equal(sinkhorn_two_slot(scores, 0.1), sinkhorn_capped(scores, 0.1))
+    np.testing.assert_array_equal(
+        sinkhorn_two_slot(scores, 0.1, np.inf), sinkhorn_capped(scores, 0.1)
+    )
+    one = np.exp(sinkhorn_capped(scores, 0.1, iters=300))
+    two = np.exp(sinkhorn_two_slot(scores, 0.1, 1.0, iters=300))
+    np.testing.assert_allclose(two.sum(axis=1), 1, atol=1e-2)
+    assert one[:, 0].sum() <= 1 + 1e-6 < two[:, 0].sum() <= 2 + 1e-6
+    assert (np.argmax(two[:2], axis=1) == 0).all()
+
+
+def test_mix_rerank_fills_missing_with_row_minimum_and_keeps_scale():
+    rng = np.random.default_rng(8)
+    scores = rng.normal(size=(4, 6))
+    rerank = np.full((4, 6), np.nan)
+    rerank[:, :3] = rng.normal(size=(4, 3))
+    rerank[0, 5] = 10.0  # a strong reranker vote outside the base order
+    out = mix_rerank(scores, rerank, 0.5)
+    assert out.std() == pytest.approx(scores.std())
+    finite = rerank[np.isfinite(rerank)]
+    z = (rerank - finite.mean()) / finite.std()
+    filled = np.where(np.isfinite(z), z, np.nanmin(z, axis=1, keepdims=True))
+    expected = scores + 0.5 * filled
+    np.testing.assert_allclose(out, expected * (scores.std() / expected.std()))
+    assert np.argmax(mix_rerank(scores, rerank, 10.0)[0]) == 5
+    with pytest.raises(ValueError):
+        mix_rerank(scores, np.full((4, 6), np.nan), 0.5)
+
+
 def test_official_points():
     scores = np.array([[3.0, 2.0, 1.0, 0.0, -1.0, -2.0]] * 3)
     np.testing.assert_allclose(official_points(scores, np.array([0, 2, 5])), [1, np.exp(-2), 0])
@@ -137,3 +172,39 @@ def test_ensemble_submit_replaces_only_configured_sets(tmp_path):
     out = pd.read_csv(tmp_path / "out.csv")
     assert out.iloc[0].tolist() == base.iloc[0].tolist()
     assert out["top_1"].iloc[1:].tolist() == list(emb["cids"][truth])
+
+
+def test_ensemble_submit_mixes_reranker_and_two_slot_sinkhorn(tmp_path):
+    emb, truth = _embedding(np.random.default_rng(9))
+    np.savez(tmp_path / "cnn_pub.npz", **emb)
+    # the reranker strongly prefers candidate p5 for q0, which the embeddings do not
+    rerank = np.full((len(emb["qids"]), len(emb["cids"])), np.nan)
+    rerank[:, :] = 0.0
+    rerank[0, 5] = 50.0
+    np.savez(
+        tmp_path / "rr_pub.npz",
+        scores=rerank[::-1],
+        question_ids=emb["qids"][::-1],
+        candidate_ids=emb["cids"],
+    )
+    base = pd.DataFrame(
+        {"question_id": list(emb["qids"])} | {f"top_{i}": [f"x{i}"] * 5 for i in range(1, 6)}
+    )
+    base.to_csv(tmp_path / "base.csv", index=False)
+    cfg = tmp_path / "ens.yaml"
+    cfg.write_text(
+        "ensemble:\n"
+        "  backend: {hubness_k: 5}\n"
+        f"  cnn_groups: [{{weight: 1, files: ['{(tmp_path / 'cnn_{set}.npz').as_posix()}']}}]\n"
+        f"  rerank: {{file: '{(tmp_path / 'rr_{set}.npz').as_posix()}', weight: 5.0}}\n"
+        "  sinkhorn_temperature: 0.05\n"
+        "  sinkhorn_second_slot: 5.0\n"
+        "  submit:\n"
+        "    sets: [pub]\n"
+        f"    base: '{(tmp_path / 'base.csv').as_posix()}'\n"
+        f"    out: '{(tmp_path / 'out.csv').as_posix()}'\n",
+        encoding="utf-8",
+    )
+    assert main(["ensemble-submit", "--config", str(cfg)]) == 0
+    out = pd.read_csv(tmp_path / "out.csv")
+    assert out["top_1"].iloc[0] == "p5"
