@@ -1,0 +1,37 @@
+# B64 合併包（autopilot B64，2026-11-20 best；v2 big val 一人一題 0.8281、test 0.8182）。
+# CNN 同 ensemble.yaml；序列 = x30k（B49）與 hd1_enr（B57，各題組候選池分池微調 S=300）平均，w=0.7；
+# 重排器（rerank_full_ogs，舊 ENS 前 20 名）a=0.25；兩格 Sinkhorn t=0.03、第二格扣 λ=5。
+# 序列分數與重排分數由 runs/b64_bundle/make_sub.sh 產生；模擬集用法見 docs/commands.md。
+ensemble:
+  backend: {shrinkage: 10.0, hubness: 0.5, hubness_k: 30}
+  cnn_groups:
+    - weight: 0.5
+      files:
+        - runs/seq_proto/emb/emb_{set}.npz
+        - runs/seq_proto/emb/emb_ep16_{set}.npz
+        - runs/seq_proto/emb/emb_ep13_{set}.npz
+    - weight: 0.5
+      in_eval: false
+      files:
+        - runs/seq_proto/emb/emb_old_hd18_{set}.npz
+        - runs/seq_proto/emb/emb_old_color2_{set}.npz
+        - runs/seq_proto/emb/emb_old_lp_{set}.npz
+        - runs/seq_proto/emb/emb_old_sqrt_{set}.npz
+  seq_files:
+    - runs/b64_bundle/sub/x30k_{set}.npz
+    - runs/b64_bundle/sub/hd1_enr_{set}.npz
+  seq_weight: 0.7
+  rerank:
+    file: runs/rerank_full_ogs/rerank_{set}.npz
+    weight: 0.25
+  sinkhorn_temperature: 0.03
+  sinkhorn_second_slot: 5.0
+  eval:
+    set: local
+    answers: data/interim/v2/eval_v2_big/val/answers.csv
+    n_samples: 40
+    seed: 1
+  submit:
+    sets: [pub2, priv2]
+    base: runs/submissions/20261118_v2_ens5w30_seqogshd1w70_rerank025_sinkhorn005.csv
+    out: runs/submissions/ensemble_b64.csv
