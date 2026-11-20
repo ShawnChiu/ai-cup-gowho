@@ -3,7 +3,7 @@
 模型把**一盤棋**轉成一個 256 維的棋風向量：同一個人的棋要靠近，不同人的棋要分開。
 考試時用這個向量比對候選人，不需要重新訓練。
 
-下面是目前用來提交的 `handicap_ep20`（[handicap.yaml](../configs/handicap.yaml)）。最早的 `cnn_10ep` 用 `flatten` 投影和 19 channel，差別見各節說明。
+有兩種模型：盤面 CNN（設定 [handicap.yaml](../configs/handicap.yaml)，目前用的是新切分的 `handicap_split2`）和[序列模型](#序列模型)。最佳組合怎麼融合見 [results.md](results.md)。
 
 ## 架構
 
@@ -39,17 +39,11 @@
 輸入是 22 channel：[data.md](data.md) 的 19 層，加上雙方提子數 2 層（`features.situation: captures`）和是否讓先 1 層（`features.handicap_plane`）。
 最關鍵的是第 18 層「這一手實際下在哪」：模型學的是「在這個局面，這個人選了這一手」。
 
-**參數夠不夠、會不會太集中**
-
-- 舊的 `flatten` 投影把 19 × 19 × 128 攤平後壓到 256 維，單這一層就有 1,183 萬參數（佔六成），`cnn_10ep` 在第 7 epoch 後對沒看過的候選人開始退步。
-- 改成 `landing_point` 後投影層只剩 19 萬，參數分布是 CNN 42%、Transformer 55%。`handicap_ep20` 對沒看過的候選人從第 13 epoch 起持平、沒有退步。
-- 所以現在的瓶頸不是容量，而是訓練目標和考試方式不一致，見 [roadmap.md](roadmap.md)。
-
 **為什麼這樣設計**
 
 - **CNN 看盤面**：棋形是局部的空間圖案，AlphaGo、KataGo 都用 CNN。每層卷積視野往外 1 格，17 層後是 35 × 35，中央的點第 9 層就看到全盤。
 - **落子點投影**：位置本身是身分線索（例如總是下右上角），所以保留落子點那一格的特徵和它的位置嵌入，其餘用全盤池化摘要。
-  另有 `flatten`（整張攤平，原本的做法）和 `bottleneck`（約 700 萬參數）可選，見 [experiments.md](experiments.md)「CNN 和 Transformer 結合的問題」。
+  另有 `flatten`（整張攤平）和 `bottleneck`（1x1 卷積壓到 16 通道再攤平）可選（`model.board_projection`）。
 - **Transformer 串起 32 個盤面**：找出跨局面的一致性。不用 causal mask，因為是分析整盤風格，不是預測下一手。
 - **ArcFace**：比的是向量夾角。訓練時替正解的夾角多加 0.2 弧度，逼同一個人的向量聚得更緊。考試時這個頭直接丟掉，所以候選人換成沒看過的人也能用。
 
@@ -85,28 +79,21 @@
 **新增測試集**（600 人 × 10 盤，題目 1／2／3／5 盤，黑白混合）
 
 ```text
-1. 每盤抽 4 次再平均（--ply-samples2 4）
-2. 候選人黑白各算一個代表向量，往他全部 10 盤的平均拉（--colour-shrinkage2 10）：
+1. 每個模型各自把每盤棋轉成向量（CNN 每盤抽 4 次再平均）
+2. 候選人黑白各算一個代表向量，往他全部 10 盤的平均拉（收縮 10）：
      黑棋代表 = (黑棋向量總和 + 10 × 全部平均) ÷ (黑棋盤數 + 10)
 3. 題目每一盤和「同色」的代表向量算 cosine，再對題目的幾盤取平均
-4. 扣掉 0.5 × 該候選人的 hubness（他和其他人棋譜的平均相似度，--hub-weight2 0.5）
-5. 排序取前 5 名；不融合 n-gram、不用 Hungarian（同一人可以對應多題）
+4. 扣掉 0.5 × 該候選人的 hubness（他和其他人棋譜的平均相似度）
+5. CNN 與序列模型的分數矩陣標準化後加權相加，前 20 名再用重排器調整
+6. 兩格 Sinkhorn 指派：每位候選人優先只接一題，第二題要扣分
+7. 取前 5 名
 ```
 
-產生提交檔用 [predict_official.py](../scripts/predict_official.py)。其他可開的選項：D4 TTA（`eval.d4_tta`，限 `random_d4` 訓練的模型）、
-段位過濾（`eval.rank_filter`）。指令見 [commands.md](commands.md)。
-
-## 目前成績
-
-- 原測試集 Public：1.0
-- Public 總分：0.80～0.82，換算新增測試集約 0.60～0.64
-- 新增測試集的舊模擬評分集：0.655 → 0.704（加上同色 prototype、hubness、抽 4 次）；這組模擬偏樂觀，之後改看新切分的 v2 big
-
-詳見 [results.md](results.md)。還沒驗證的設計與改進想法見 [experiments.md](experiments.md)。
+融合在 [ensemble.py](../src/gowho/ensemble.py)，用 `ensemble-eval`／`ensemble-submit`（[commands.md](commands.md#ensemble-與提交檔純-cpu)）；目前的權重與參數見 [results.md](results.md)。原測試集的提交檔用 [predict_official.py](../scripts/predict_official.py)。
 
 ## 序列模型
 
-第二個模型（[src/gowho/moveseq](../src/gowho/moveseq/)）不看抽樣的盤面，而是把整盤棋當成一串落子來讀，和上面的 CNN 互補（數字見 [results.md](results.md#序列模型2026-11-15)）。
+第二個模型（[src/gowho/moveseq](../src/gowho/moveseq/)）不看抽樣的盤面，而是把整盤棋當成一串落子來讀，和上面的 CNN 互補。
 
 ```text
 一盤棋（最多 320 手，雙方的手都看）

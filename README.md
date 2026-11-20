@@ -1,6 +1,6 @@
 # gowho — AI CUP 2026 圍棋競賽一：從圍棋棋譜集辨識玩家
 
-給定某位玩家的幾盤棋，從候選玩家中找出他是誰，輸出 Top-5。平台 AIdea，競賽自 2026/09/08 開始；原定 11/03 截止，11/08 加入新增測試集，新的截止日以 AIdea 公告為準。
+給定某位玩家的幾盤棋，從候選玩家中找出他是誰，輸出 Top-5。規則與時程見 [competition.md](docs/competition.md)。
 
 | | 原測試集 | 新增測試集 |
 |---|---|---|
@@ -10,30 +10,24 @@
 
 Public 分數是兩份考卷的平均。
 
-## 目前狀態
+## 方法概覽
 
-2026-11-14：
+- **盤面 CNN** 與**序列模型**把每盤棋轉成棋風向量，用 ArcFace 在訓練玩家上學；候選人沒出現在訓練資料也能比對。
+- 序列模型另外用 OGS 外部棋譜加入約 3 萬位訓練玩家。
+- 候選人黑白各一個代表向量，題目逐盤比對同色代表；多個模型的分數融合後，前 20 名用重排器調整，最後以 Sinkhorn 指派。
+- 目前最佳在本地模擬集（v2 big）val 0.8281、test 0.8182，組成見 [results.md](docs/results.md)。
 
-| 考卷 | Public 分數 | 說明 |
-|---|---:|---|
-| 原測試集 | 1.0 | `handicap_ep20` + n-gram + Hungarian 指派 |
-| 新增測試集 | 約 0.60～0.64 | 同色 prototype + hubness 懲罰；由總分反推 |
-| **總分** | **0.80～0.82** | |
-
-還能拉分的只剩新增測試集。切分已改為配合它：val、test 各 600 位候選人（50 位重度 + 550 位一般玩家），train 佔 87% 的棋譜；新切分的重訓 `handicap_split2` 進行中。下一步見 [roadmap](docs/roadmap.md)。
+實驗紀錄在 GitHub issue（label「研究紀錄」）與 PR，不寫在 repo 文件裡。
 
 ## 文件
 
 | 文件 | 內容 |
 |---|---|
 | [competition.md](docs/competition.md) | 官方規則、時程、資料與上傳格式、Q&A 全文 |
-| [data.md](docs/data.md) | 資料概況、前處理、切分 |
-| [analysis.md](docs/analysis.md) | 資料觀察與優化方向：盤數分布、讓先與讓子棋、黑白差異 |
+| [data.md](docs/data.md) | 資料概況、前處理、切分、外部棋譜 |
 | [model_overview.md](docs/model_overview.md) | 模型架構、訓練、推論 |
-| [results.md](docs/results.md) | 評估結果、怎麼看 loss 與準確率 |
-| [experiments.md](docs/experiments.md) | 待驗證的問題與優先順序 |
-| [roadmap.md](docs/roadmap.md) | 到截止日的計畫 |
-| [commands.md](docs/commands.md) | 所有指令速查 |
+| [results.md](docs/results.md) | 目前最佳組合與評分方式 |
+| [commands.md](docs/commands.md) | 所有指令與設定，含重現目前最佳 |
 
 ## 快速開始
 
@@ -83,9 +77,9 @@ python -m gowho.cli make-eval     --config configs/local_eval.yaml    # 本地�
 
 ```
 games=1000000 players=8007 ranks=10
-train  7207 players (90.0%),  643509 games (64.4%),   0 candidates
-val     400 players ( 5.0%),  177300 games (17.7%), 400 candidates
-test    400 players ( 5.0%),  179191 games (17.9%), 400 candidates
+train  6807 players (85.0%),  869851 games (87.0%),   0 candidates (0 heavy)
+val     600 players ( 7.5%),   62758 games ( 6.3%), 600 candidates (50 heavy)
+test    600 players ( 7.5%),   67391 games ( 6.7%), 600 candidates (50 heavy)
 ```
 
 ### 4. 跑 baseline
@@ -94,7 +88,7 @@ test    400 players ( 5.0%),  179191 games (17.9%), 400 candidates
 python -m gowho.cli ngram --config configs/ngram.yaml
 ```
 
-7 秒、純 CPU，應該看到 `Top-1 92.25%   Top-5 97.50%`（g100，400 題）。數字對得上就代表整條管線重現成功。
+純 CPU、幾秒鐘，印出 Top-1／Top-5 就代表資料管線可以跑通。
 
 ### 5. 訓練與評估 CNN
 
@@ -109,7 +103,7 @@ python -m gowho.cli cnn-eval --config configs/baseline_cnn.yaml --set run.name=<
 訓練機不用重跑資料管線：在已經跑完的機器上執行 `bash scripts/sync_to_trainer.sh user@gpu-box`，
 把打包好的資料同步過去即可。程式碼走 git。
 
-續跑、融合、epoch sweep、畫圖等指令見 [commands.md](docs/commands.md)。
+序列模型、外部棋譜、融合與提交檔的指令見 [commands.md](docs/commands.md)。
 
 ## 目錄結構
 
@@ -123,15 +117,22 @@ src/gowho/
   localeval.py     產生官方格式的本地評分集
   evaluate.py      Top-1／Top-5、官方分數、評分集 loss
   matching.py      CSLS、段位先驗、Sinkhorn、分數融合
-  submission.py    輸出提交檔（格式待確認）
+  scoring.py       同色原型、hubness 等打分規則
+  ensemble.py      多模型分數融合、重排、兩格 Sinkhorn
+  external.py      外部棋譜（OGS、野狐）轉成 store
+  submission.py    輸出提交檔
   baselines/       n-gram
   models/          CNN + Transformer、訓練、推論
+  moveseq/         序列模型：真實盤面特徵、訓練、推論
+  rerank/          前 20 名重排器
   cli.py           所有指令的入口
 scripts/
-  epoch_sweep.py   每個 epoch × 評分集的 loss 與準確率
-  fusion_sweep.py  n-gram + CNN 融合權重掃描
-  plot_sweep.py    把 sweep 結果畫成圖
-  plot_runs.py     多個 run 並排比較：loss 曲線、Top-1 錯誤率、attention lift
+  check_official.py  官方考卷統計與重複檢查
+  moveseq_embed.py   序列模型在正式題與模擬集的 embedding
+  score_lab.py       打分實驗台（用快取的向量試打分規則）
+  epoch_sweep.py     每個 epoch × 評分集的 loss 與準確率
+  plot_sweep.py      把 sweep 結果畫成圖
+  plot_runs.py       多個 run 並排比較
 tests/
   reference_board.py   獨立的 naive 圍棋實作，交叉驗證 board.py
 ```
