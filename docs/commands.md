@@ -160,7 +160,11 @@ python -m gowho.cli ensemble-submit --config configs/ensemble.yaml --set ensembl
 - 提交檔從 `ensemble.submit.base` 複製，只覆寫設定的題組；第一輪測試題照舊
 - 換成員用 `--set`，含 `{set}` 的路徑要加引號（否則 YAML 當成 dict），例如 `--set "ensemble.seq_files=['runs/seq_proto/emb/seq/seq_e_{set}.npz', runs/moveseq_s1/scores_v2big.npz]"`
 - 序列模型在正式題（`pub2`、`priv2`）與模擬集的 embedding：`python scripts/moveseq_embed.py --checkpoint runs/<run>/final.pt --name <run> --sets local pub2 priv2 --out runs/b7_seq/emb`（embed 設定與 `moveseq-eval` 相同）
-- `configs/ensemble.yaml` 是目前最佳：序列成員為 `moveseq_s1`、`moveseq_s2` 平均、`seq_weight` 0.7，v2 big val 一人一題 0.7697、全集 greedy 0.7533，v2 big test 一人一題 0.7459，提交檔 `20261116_v2_ens5w30_seqs1s2w70_sinkhorn005.csv`（Public 尚未回報）
+- 重排器分數：`ensemble.rerank.file`（`rerank-score` 存的分數檔，前 K 名以外是 NaN）、`ensemble.rerank.weight`（a）；有限值做全矩陣 z-score，缺的補該題最小 z，加權後縮回原本的標準差
+- 兩格 Sinkhorn：`ensemble.sinkhorn_second_slot`（λ）設了之後，每位候選人可以再接一題，第二格 logit 扣 λ（以 分數/溫度 為單位）；不設就是一格
+- `configs/ensemble_b64.yaml` 是 2026-11-20 的最佳（autopilot B64）：序列 x30k＋hd1_enr、重排 a=0.25、兩格 Sinkhorn t=0.03 λ=5，v2 big val 一人一題 0.8281、test 0.8182，提交檔 `20261120_v2_ens5w30_seqx30khd1enrw70_rerank025_twoslot003l5.csv`（`ensemble-submit` 重產逐格相同）。模擬集要換成模擬集的分數檔：
+  `python -m gowho.cli ensemble-eval --config configs/ensemble_b64.yaml --set "ensemble.seq_files=[runs/moveseq_ogs30k/scores_v2big.npz, runs/b57_hd1_val_s300/scores_v2big.npz]" --set ensemble.rerank.file=runs/rerank_full_ogs/rerank_val.npz`
+- `configs/ensemble.yaml` 是 11/16 的最佳：序列成員為 `moveseq_s1`、`moveseq_s2` 平均、`seq_weight` 0.7，v2 big val 一人一題 0.7697、全集 greedy 0.7533，v2 big test 一人一題 0.7459，提交檔 `20261116_v2_ens5w30_seqs1s2w70_sinkhorn005.csv`（Public 尚未回報）
 - 上一版 `seq_weight` 0.5：val 0.7593、全集 greedy 0.7426，test 0.7375，提交檔 `20261116_v2_ens5w50_seqs1s2w50_sinkhorn005.csv`
 - 前一版（Public 0.8460）是序列成員換成 `runs/seq_proto/emb/seq/seq_e_{set}.npz`：val 0.7484、全集 greedy 0.7263，提交檔與 `20261115_v2_ens5w50_seqe50_sinkhorn005.csv` 逐格相同
 
