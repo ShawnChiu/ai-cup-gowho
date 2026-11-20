@@ -651,6 +651,51 @@ def test_next_move_pretraining_then_arcface_init(cfg, tmp_path):
         torch.testing.assert_close(tuned[key], value)
 
 
+def test_init_skip_head_starts_from_other_players(cfg, tmp_path):
+    cfg["train"].update(
+        {"objective": "nextmove", "d4": False, "checkpoint": str(tmp_path / "pre" / "final.pt")}
+    )
+    pre = train_moveseq(cfg)
+    # Pretend the checkpoint was trained on five players instead of two.
+    saved = torch.load(pre, weights_only=False)
+    head = saved["state"]["identity_head.weight"]
+    saved["state"]["identity_head.weight"] = torch.randn(5, head.shape[1])
+    torch.save(saved, pre)
+    encoder = {k: v for k, v in saved["state"].items() if not k.startswith("identity_head.")}
+    cfg["train"].update(
+        {
+            "objective": "arcface",
+            "init_checkpoint": str(pre),
+            "epochs": 1,
+            "learning_rate": 0.0,
+            "lr_schedule": "none",
+            "checkpoint": str(tmp_path / "arc" / "final.pt"),
+        }
+    )
+    with pytest.raises(RuntimeError, match="identity_head"):
+        train_moveseq(cfg)
+    cfg["train"]["init_skip_head"] = True
+    tuned = load_checkpoint(train_moveseq(cfg), torch.device("cpu")).state_dict()
+    assert tuned["identity_head.weight"].shape[0] == 2
+    for key, value in encoder.items():
+        torch.testing.assert_close(tuned[key], value)
+
+
+def test_enroll_rejects_next_move_objective(cfg, tmp_path):
+    first = train_moveseq(cfg)
+    cfg["train"].update(
+        {
+            "objective": "nextmove",
+            "d4": False,
+            "init_checkpoint": str(first),
+            "enroll": str(_pool(tmp_path / "candidates.csv")),
+            "steps": 2,
+        }
+    )
+    with pytest.raises(ValueError, match="objective=arcface only"):
+        train_moveseq(cfg)
+
+
 def test_next_move_pretraining_stops_at_max_hours(cfg, tmp_path):
     cfg["train"].update({"objective": "nextmove", "d4": False, "max_hours": 0.0})
     train_moveseq(cfg)
