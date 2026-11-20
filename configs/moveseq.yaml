@@ -46,6 +46,8 @@ train:
   checkpoint_every_epochs: null
   # Exact features are replayed once and memory-mapped here (2.2 GB for v1).
   feature_cache: data/processed/moveseq_features.npy
+  # Splits whose players are trained on; adding val means scoring on test only.
+  player_splits: [train]
   # Set to an int to train on a random subset of games (smoke runs).
   limit_games: null
   # Drop games above HD[n] (also from extra_store); null = keep all. HD[2+]

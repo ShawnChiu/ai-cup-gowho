@@ -34,6 +34,10 @@ then ``train.steps`` steps long, and ``train.enroll_batch`` games of every batch
 come from the gallery (candidates drawn uniformly), the rest from the usual
 training games. A model tuned on one pool must only answer that pool.
 
+``train.player_splits`` lists the splits whose players are trained on (default
+``[train]``). Adding ``val`` uses the val players up, so the run may then only be
+scored on ``test``.
+
 ``train.init_skip_head`` loads ``train.init_checkpoint`` without its ArcFace
 head, which then starts fresh: the way to start from a checkpoint trained on
 other players, e.g. a ``train.objective=nextmove`` one, whose head was never
@@ -342,7 +346,10 @@ def train_moveseq(cfg) -> Path:
     store = GameStore.open(cfg.get_path("data.store_dir"))
     meta = store.meta
     splits = load_splits(cfg.get_path("split.path"))
-    train_players = np.sort(splits.loc[splits["split"] == "train", "player_idx"].to_numpy())
+    player_splits = list(cfg.dotted("train.player_splits", ["train"]))
+    train_players = np.sort(
+        splits.loc[splits["split"].isin(player_splits), "player_idx"].to_numpy()
+    )
     classes = np.full(store.n_players, -1, dtype=np.int64)
     classes[train_players] = np.arange(len(train_players))
     player = meta["player_idx"].to_numpy()
@@ -351,7 +358,7 @@ def train_moveseq(cfg) -> Path:
     if limit:
         rows = np.sort(np.random.default_rng(seed).choice(rows, min(limit, len(rows)), False))
     if not len(rows):
-        raise ValueError("train split contains no games")
+        raise ValueError(f"splits {player_splits} contain no games")
     rows, val_rows = split_holdout(rows, cfg.dotted("train.val_games", 2048), seed)
     extra = extra_games(cfg, len(train_players), seed)
     n_classes = len(train_players) + (extra.n_players if extra is not None else 0)

@@ -316,6 +316,20 @@ def test_train_writes_a_loadable_checkpoint(cfg, tmp_path):
     assert np.isfinite(embeddings).all()
 
 
+def test_player_splits_adds_the_players_of_other_splits(cfg, tmp_path):
+    pd.DataFrame(
+        {"player_idx": [0, 1], "split": ["train", "val"], "is_candidate": [False, False]}
+    ).to_csv(cfg.get_path("split.path"), index=False)
+    only_train = load_checkpoint(train_moveseq(cfg), torch.device("cpu"))
+    assert only_train.identity_head.weight.shape == (1, 16)
+
+    cfg["train"]["player_splits"] = ["train", "val"]
+    cfg["train"]["checkpoint"] = str(tmp_path / "tv" / "final.pt")
+    cfg["train"]["checkpoint_dir"] = str(tmp_path / "tv")
+    both = load_checkpoint(train_moveseq(cfg), torch.device("cpu"))
+    assert both.identity_head.weight.shape == (2, 16)
+
+
 def test_unknown_model_setting_is_an_error(cfg):
     cfg["moveseq"]["layer"] = 2
     with pytest.raises(ValueError, match="unknown moveseq settings"):
