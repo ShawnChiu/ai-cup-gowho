@@ -26,6 +26,7 @@ Public 分數是兩份考卷的平均。
 
 | 文件 | 內容 |
 |---|---|
+| [competition.md](docs/competition.md) | 官方規則、時程、資料與上傳格式、Q&A 全文 |
 | [data.md](docs/data.md) | 資料概況、前處理、切分 |
 | [analysis.md](docs/analysis.md) | 資料觀察與優化方向：盤數分布、讓先與讓子棋、黑白差異 |
 | [model_overview.md](docs/model_overview.md) | 模型架構、訓練、推論 |
