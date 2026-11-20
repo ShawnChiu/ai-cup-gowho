@@ -33,6 +33,11 @@ row initialised from the starting encoder's mean gallery embedding. The run is
 then ``train.steps`` steps long, and ``train.enroll_batch`` games of every batch
 come from the gallery (candidates drawn uniformly), the rest from the usual
 training games. A model tuned on one pool must only answer that pool.
+
+``train.init_skip_head`` loads ``train.init_checkpoint`` without its ArcFace
+head, which then starts fresh: the way to start from a checkpoint trained on
+other players, e.g. a ``train.objective=nextmove`` one, whose head was never
+trained anyway.
 """
 
 from __future__ import annotations
@@ -359,8 +364,16 @@ def train_moveseq(cfg) -> Path:
             raise ValueError(
                 f"{init} was trained with {checkpoint.get('model')}, not {model.kwargs}"
             )
-        model.load_state_dict(checkpoint["state"])
-        log.info("weights initialised from %s", init)
+        state = checkpoint["state"]
+        skip_head = cfg.dotted("train.init_skip_head", False)
+        if skip_head:
+            state = {k: v for k, v in state.items() if not k.startswith("identity_head.")}
+            missing, unexpected = model.load_state_dict(state, strict=False)
+            if unexpected or any(not k.startswith("identity_head.") for k in missing):
+                raise ValueError(f"{init} does not fit beyond the head: {missing} {unexpected}")
+        else:
+            model.load_state_dict(state)
+        log.info("weights initialised from %s%s", init, " (fresh head)" if skip_head else "")
     max_moves, version = model.max_moves, model.exact_features
     embed_kwargs = {
         "batch_size": cfg.dotted("eval.embedding_batch_size", 256),
@@ -370,6 +383,8 @@ def train_moveseq(cfg) -> Path:
     if enrolled is not None:
         if init is None:
             raise ValueError("train.enroll needs train.init_checkpoint to start from")
+        if next_head is not None:
+            raise ValueError("train.enroll works with train.objective=arcface only")
         add_enrolled_classes(model, enrolled, **embed_kwargs)
         log.info(
             "enrolled %d candidates (%d gallery games) of %s as classes %d..%d",
