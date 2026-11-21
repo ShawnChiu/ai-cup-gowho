@@ -119,7 +119,7 @@ src/gowho/
   matching.py      CSLS、段位先驗、Sinkhorn、分數融合
   scoring.py       同色原型、hubness 等打分規則
   ensemble.py      多模型分數融合、重排、兩格 Sinkhorn
-  external.py      外部棋譜（OGS、野狐）轉成 store
+  external.py      外部棋譜（OGS）轉成 store
   submission.py    輸出提交檔
   baselines/       n-gram
   models/          CNN + Transformer、訓練、推論
