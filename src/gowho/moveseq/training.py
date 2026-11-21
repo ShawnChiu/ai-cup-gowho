@@ -83,6 +83,7 @@ MODEL_KEYS = (
     "arcface_scale",
     "arcface_margin",
     "max_moves",
+    "spatial_bias",
 )
 
 
@@ -380,11 +381,16 @@ def train_moveseq(cfg) -> Path:
         checkpoint = torch.load(
             cfg.get_path("train.init_checkpoint"), map_location="cpu", weights_only=False
         )
-        if checkpoint.get("model") != model.kwargs:
+        # A model with spatial_bias may start from one without: its table starts at zero.
+        added = model.spatial is not None and "spatial_bias" not in checkpoint.get("model", {})
+        same = {k: v for k, v in model.kwargs.items() if not (added and k == "spatial_bias")}
+        if checkpoint.get("model") != same:
             raise ValueError(
                 f"{init} was trained with {checkpoint.get('model')}, not {model.kwargs}"
             )
         state = checkpoint["state"]
+        if added:
+            state = {**state, "spatial": model.spatial.detach().cpu()}
         skip_head = cfg.dotted("train.init_skip_head", False)
         if skip_head:
             state = {k: v for k, v in state.items() if not k.startswith("identity_head.")}

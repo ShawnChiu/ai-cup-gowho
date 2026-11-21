@@ -10,6 +10,11 @@ Every token is the sum of embeddings for
   from the earlier moves **without** captures (``approx_patch``),
 * optionally the exact per-move features of :mod:`gowho.moveseq.features`.
 
+With ``spatial_bias`` every attention score also gets a learnt bias per head
+looked up by the board offset (row, column) between the two moves, shared by
+all layers and zero at the start, so a model with it loads the weights of one
+without and computes the same thing until trained.
+
 The game embedding is the mean of the encoder outputs over the player's own
 moves. Everything is derived on the GPU from a padded ``(batch, moves)`` matrix,
 so training needs no DataLoader workers.
@@ -106,6 +111,7 @@ class MoveSequenceModel(nn.Module):
         arcface_scale: float = 32.0,
         arcface_margin: float = 0.2,
         max_moves: int = MAX_MOVES,
+        spatial_bias: bool = False,
     ) -> None:
         super().__init__()
         if exact_features not in (0, 1, 2):
@@ -124,6 +130,8 @@ class MoveSequenceModel(nn.Module):
             "arcface_margin": arcface_margin,
             "max_moves": max_moves,
         }
+        if spatial_bias:  # only when on, so older checkpoints keep matching kwargs
+            self.kwargs["spatial_bias"] = True
         self.embedding_dim = dim
         self.max_moves = max_moves
         self.exact_features = exact_features
@@ -172,6 +180,11 @@ class MoveSequenceModel(nn.Module):
         )
         self.tf = nn.TransformerEncoder(layer, layers, enable_nested_tensor=False)
         self.out_norm = nn.LayerNorm(dim)
+        self.heads = heads
+        self.spatial = None
+        if spatial_bias:
+            # heads x (37 * 37 board offsets + 1 for a pair with a padded move)
+            self.spatial = nn.Parameter(torch.zeros(heads, 37 * 37 + 1))
         self.identity_head = ArcFaceHead(dim, n_players, scale=arcface_scale, margin=arcface_margin)
 
     def _approx_patch(self, moves: torch.Tensor, mine: torch.Tensor, dtype) -> torch.Tensor:
@@ -286,8 +299,26 @@ class MoveSequenceModel(nn.Module):
         mask = None
         if causal:
             mask = torch.ones(length, length, dtype=torch.bool, device=moves.device).triu(1)
-        hidden = self.tf(x, mask=mask, src_key_padding_mask=~keep)
+        if self.spatial is None:
+            hidden = self.tf(x, mask=mask, src_key_padding_mask=~keep)
+        else:
+            hidden = self.tf(x, mask=self._spatial_mask(row, col, valid, keep, mask, x.dtype))
         return hidden, keep & mine
+
+    def _spatial_mask(self, row, col, valid, keep, causal, dtype) -> torch.Tensor:
+        """Float attention mask ``(batch * heads, L, L)``: the offset bias, ``-inf``
+        on dropped or padded keys and, when ``causal`` is given, on later moves."""
+        batch, length = row.shape
+        index = (row[:, :, None] - row[:, None, :] + 18) * 37 + (
+            col[:, :, None] - col[:, None, :] + 18
+        )
+        index = torch.where(valid[:, :, None] & valid[:, None, :], index, 37 * 37)
+        bias = self.spatial[:, index].transpose(0, 1)  # (batch, heads, L, L)
+        blocked = ~keep[:, None, None, :]
+        if causal is not None:
+            blocked = blocked | causal[None, None]
+        bias = bias.masked_fill(blocked, float("-inf"))
+        return bias.reshape(batch * self.heads, length, length).to(dtype)
 
     def logits(self, embeddings: torch.Tensor, targets: torch.Tensor | None = None) -> torch.Tensor:
         """ArcFace logits over the training players; the margin applies only with ``targets``."""

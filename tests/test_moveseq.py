@@ -115,6 +115,73 @@ def test_forward_and_backward(exact):
     logits.mean().backward()
 
 
+@pytest.mark.parametrize("causal", [False, True])
+def test_zero_spatial_bias_computes_the_same_as_none(causal):
+    torch.manual_seed(0)
+    plain = MoveSequenceModel(5, exact_features=0, **SMALL).eval()
+    biased = MoveSequenceModel(5, exact_features=0, spatial_bias=True, **SMALL).eval()
+    assert biased.kwargs["spatial_bias"] and "spatial_bias" not in plain.kwargs
+    missing, unexpected = biased.load_state_dict(plain.state_dict(), strict=False)
+    assert missing == ["spatial"] and not unexpected
+    games = [_spread_game(0), _spread_game(1)[:25]]
+    moves = torch.from_numpy(pad_games(games, 40)).long()
+    black, handicap = torch.tensor([True, False]), torch.tensor([False, True])
+    with torch.no_grad():
+        a, own_a = plain.encode_tokens(moves, black, handicap, causal=causal)
+        b, own_b = biased.encode_tokens(moves, black, handicap, causal=causal)
+    assert torch.equal(own_a, own_b)
+    torch.testing.assert_close(a[own_a], b[own_b], atol=1e-5, rtol=1e-5)
+    # A trained table changes the output and gets gradients.
+    with torch.no_grad():
+        biased.spatial.normal_()
+    out = biased.encode(moves, black, handicap)
+    assert not torch.allclose(out, plain.encode(moves, black, handicap), atol=1e-3)
+    out[:, 0].sum().backward()  # not out.sum(): a LayerNorm output sums to a constant
+    assert biased.spatial.grad is not None and biased.spatial.grad.abs().sum() > 0
+
+
+def test_spatial_bias_looks_up_the_board_offset():
+    model = MoveSequenceModel(3, exact_features=0, spatial_bias=True, **SMALL)
+    # moves (row, col): (3, 3), (3, 15), (15, 3), then padding
+    row = torch.tensor([[3, 3, 15, 0]])
+    col = torch.tensor([[3, 15, 3, 0]])
+    valid = torch.tensor([[True, True, True, False]])
+    with torch.no_grad():
+        model.spatial.copy_(torch.arange(37 * 37 + 1).float().expand(4, -1))
+    mask = model._spatial_mask(row, col, valid, valid, None, torch.float32)
+    assert mask.shape == (4, 4, 4)
+    assert mask[0, 0, 1] == (0 + 18) * 37 + (-12 + 18)  # (3,3) looking at (3,15)
+    assert mask[0, 2, 0] == (12 + 18) * 37 + (0 + 18)  # (15,3) looking at (3,3)
+    assert mask[0, 1, 1] == 18 * 37 + 18  # itself
+    assert torch.isinf(mask[:, :, 3]).all()  # padded key
+    assert mask[0, 3, 0] == 37 * 37  # padded query, real key: the PAD slot
+
+
+def test_spatial_bias_starts_from_a_checkpoint_without_it(cfg, tmp_path):
+    cfg["train"].update(
+        {"objective": "nextmove", "d4": False, "checkpoint": str(tmp_path / "pre" / "final.pt")}
+    )
+    pre = train_moveseq(cfg)
+    cfg["moveseq"]["spatial_bias"] = True
+    cfg["train"].update(
+        {
+            "init_checkpoint": str(pre),
+            "init_next_head": str(pre),
+            "learning_rate": 0.0,
+            "lr_schedule": "none",
+            "checkpoint": str(tmp_path / "sb" / "final.pt"),
+        }
+    )
+    out = torch.load(train_moveseq(cfg), weights_only=False)
+    assert out["model"]["spatial_bias"] is True
+    assert torch.equal(out["state"]["spatial"], torch.zeros_like(out["state"]["spatial"]))
+    # Same held-out next-move accuracy as the checkpoint it started from (lr 0, zero table).
+    assert out["next_move_top1"] == pytest.approx(
+        torch.load(pre, weights_only=False)["next_move_top1"]
+    )
+    assert load_checkpoint(tmp_path / "sb" / "final.pt", torch.device("cpu")).spatial is not None
+
+
 def test_exact_model_refuses_to_run_without_features():
     model = MoveSequenceModel(3, exact_features=1, **SMALL)
     moves = torch.from_numpy(pad_games([_spread_game(0)], 40)).long()
