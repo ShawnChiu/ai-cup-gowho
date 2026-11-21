@@ -221,11 +221,21 @@ class MoveSequenceModel(nn.Module):
     ) -> torch.Tensor:
         """Game embeddings ``(batch, dim)``: the mean of :meth:`encode_tokens` over own moves.
 
+        With a :class:`PoolTeacher` attached (:func:`attach_pool_teacher`) the mean
+        is weighted by ``(1 - p_t) ** gamma`` per move instead.
+
         Arguments as in :meth:`encode_tokens`.
         """
         hidden, own = self.encode_tokens(moves, black, handicap, features, d4)
-        weight = own.to(hidden.dtype)[..., None]
-        pooled = (hidden * weight).sum(1) / weight.sum(1).clamp_min(1)
+        teacher = self.__dict__.get("pool_teacher")
+        if teacher is None:
+            weight = own.to(hidden.dtype)[..., None]
+            pooled = (hidden * weight).sum(1) / weight.sum(1).clamp_min(1)
+        else:
+            # ``moves``/``features`` are still untransformed here; ``d4`` acts inside.
+            soft = own.float() * teacher.weights(moves, black, handicap, features)
+            weight = soft.to(hidden.dtype)[..., None]
+            pooled = (hidden * weight).sum(1) / weight.sum(1).clamp_min(1e-6)
         return self.out_norm(pooled)
 
     def encode_tokens(
@@ -301,3 +311,42 @@ def pad_games(games, max_moves: int = MAX_MOVES) -> np.ndarray:
         n = min(len(moves), max_moves)
         out[i, :n] = moves[:n]
     return out
+
+
+class PoolTeacher:
+    """Frozen next-move model whose ``p_t`` down-weights expected moves when pooling.
+
+    ``p_t`` is the teacher's probability of the move actually played at ``t``
+    given moves ``0..t-1`` (causal); the first move has no context and gets
+    ``p_0 = 0``. Kept outside the student's module tree, so it is neither saved
+    in nor trained with the student's state dict.
+    """
+
+    def __init__(
+        self, encoder: MoveSequenceModel, head: nn.Module, gamma: float, source: str = ""
+    ) -> None:
+        self.encoder = encoder.eval().requires_grad_(False)
+        self.source = str(source)
+        self.head = head.eval().requires_grad_(False)
+        self.gamma = float(gamma)
+
+    @torch.no_grad()
+    def probability(self, moves, black, handicap, features=None) -> torch.Tensor:
+        """``(batch, length)`` float32 ``p_t``; 0 at the first move and on padding."""
+        hidden, _ = self.encoder.encode_tokens(moves, black, handicap, features, causal=True)
+        logp = torch.log_softmax(self.head(hidden[:, :-1]).float(), -1)
+        target = moves[:, 1:]
+        p = logp.gather(-1, target.clamp_max(PAD - 1)[..., None])[..., 0].exp()
+        p = p * (target != PAD)
+        return torch.cat([p.new_zeros(len(moves), 1), p], 1)
+
+    def weights(self, moves, black, handicap, features=None) -> torch.Tensor:
+        p = self.probability(moves, black, handicap, features)
+        return (1 - p).clamp_min(0) ** self.gamma
+
+
+def attach_pool_teacher(model: MoveSequenceModel, teacher: PoolTeacher | None) -> None:
+    """Make ``model.encode`` pool with ``teacher``'s weights (None detaches)."""
+    if teacher is not None and teacher.encoder.exact_features != model.exact_features:
+        raise ValueError("the pool teacher needs the same exact_features as the model")
+    object.__setattr__(model, "pool_teacher", teacher)

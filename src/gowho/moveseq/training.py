@@ -44,6 +44,13 @@ head under ``next_head``. ``train.init_next_head`` starts that head from such a
 checkpoint, and ``train.freeze_encoder`` trains the head alone on a fixed
 encoder (kept in eval mode, so dropout is off): the way to give an existing
 pretrained encoder a head without changing what it computes.
+
+``train.pool_weight_teacher`` names such a next-move checkpoint (with its head)
+to use as a frozen teacher: the ArcFace embedding then averages the player's
+moves with weights ``(1 - p_t) ** train.pool_gamma`` (default 1), where ``p_t``
+is the teacher's probability of the move played, so moves everyone would play
+count less. The checkpoint records the teacher, and ``load_checkpoint`` puts it
+back, so evaluation and prediction pool the same way.
 """
 
 from __future__ import annotations
@@ -67,8 +74,8 @@ from ..utils.device import resolve_device
 from ..utils.logging import get_logger
 from .evaluation import EvalGames, GameBatch
 from .features import store_features
-from .inference import embed_games, save_checkpoint
-from .model import PAD, MoveSequenceModel, pad_games
+from .inference import embed_games, load_pool_teacher, save_checkpoint
+from .model import PAD, MoveSequenceModel, attach_pool_teacher, pad_games
 
 MODEL_KEYS = (
     "dim",
@@ -394,6 +401,15 @@ def train_moveseq(cfg) -> Path:
         else:
             model.load_state_dict(state)
         log.info("weights initialised from %s%s", init, " (fresh head)" if skip_head else "")
+    teacher_path = cfg.dotted("train.pool_weight_teacher", None)
+    if teacher_path is not None:
+        if next_head is not None:
+            raise ValueError("train.pool_weight_teacher works with train.objective=arcface only")
+        gamma = cfg.dotted("train.pool_gamma", 1.0)
+        attach_pool_teacher(
+            model, load_pool_teacher(cfg.get_path("train.pool_weight_teacher"), gamma, device)
+        )
+        log.info("pooling weighted by (1 - p_t)^%g of the teacher %s", gamma, teacher_path)
     max_moves, version = model.max_moves, model.exact_features
     embed_kwargs = {
         "batch_size": cfg.dotted("eval.embedding_batch_size", 256),

@@ -17,7 +17,13 @@ from gowho.moveseq.inference import (  # noqa: E402
     load_checkpoint,
     save_checkpoint,
 )
-from gowho.moveseq.model import PAD, MoveSequenceModel, pad_games  # noqa: E402
+from gowho.moveseq.model import (  # noqa: E402
+    PAD,
+    MoveSequenceModel,
+    PoolTeacher,
+    attach_pool_teacher,
+    pad_games,
+)
 from gowho.moveseq.training import (  # noqa: E402
     PlayerBatches,
     WeightAverage,
@@ -786,4 +792,84 @@ def test_next_move_pretraining_rejects_d4(cfg):
         train_moveseq(cfg)
     cfg["train"]["objective"] = "both"
     with pytest.raises(ValueError, match="arcface or nextmove"):
+        train_moveseq(cfg)
+
+
+def _teacher(gamma=1.0, seed=0):
+    torch.manual_seed(seed)
+    encoder = MoveSequenceModel(3, exact_features=1, **SMALL)
+    head = torch.nn.Sequential(torch.nn.LayerNorm(16), torch.nn.Linear(16, 361))
+    return PoolTeacher(encoder, head, gamma)
+
+
+def test_pool_teacher_probability_is_the_causal_chance_of_the_played_move():
+    teacher = _teacher()
+    games = [_spread_game(0)[:10], _spread_game(1)[:6]]
+    moves = torch.from_numpy(pad_games(games, 12)).long()
+    black, handicap = torch.tensor([True, False]), torch.tensor([False, False])
+    features = torch.from_numpy(move_features(games, 1, 12))
+    p = teacher.probability(moves, black, handicap, features)
+    with torch.no_grad():
+        hidden, _ = teacher.encoder.encode_tokens(moves, black, handicap, features, causal=True)
+        logp = torch.log_softmax(teacher.head(hidden).float(), -1)
+    assert p.shape == moves.shape and (p[:, 0] == 0).all()
+    assert (p[1, 6:] == 0).all() and (p[0, 10:] == 0).all()
+    torch.testing.assert_close(p[0, 4], logp[0, 3, games[0][4]].exp())
+    torch.testing.assert_close(p[1, 5], logp[1, 4, games[1][5]].exp())
+
+
+def test_pool_teacher_weights_the_mean_of_the_players_tokens():
+    model = MoveSequenceModel(3, exact_features=1, **SMALL).eval()
+    games = [_spread_game(0), _spread_game(1)[:25]]
+    moves = torch.from_numpy(pad_games(games, 40)).long()
+    features = torch.from_numpy(move_features(games, 1, 40))
+    black, handicap = torch.tensor([True, False]), torch.tensor([False, True])
+    plain = model.encode(moves, black, handicap, features)
+    teacher = _teacher(gamma=2.0)
+    attach_pool_teacher(model, teacher)
+    with torch.no_grad():
+        hidden, mine = model.encode_tokens(moves, black, handicap, features)
+        w = mine.float() * (1 - teacher.probability(moves, black, handicap, features)) ** 2
+        expected = model.out_norm((hidden * w[..., None]).sum(1) / w.sum(1)[..., None])
+        torch.testing.assert_close(model.encode(moves, black, handicap, features), expected)
+    assert not torch.allclose(model.encode(moves, black, handicap, features), plain)
+    teacher.gamma = 0.0
+    torch.testing.assert_close(model.encode(moves, black, handicap, features), plain)
+    # The teacher is not part of the model's parameters or state.
+    assert len(model.state_dict()) == len(
+        MoveSequenceModel(3, exact_features=1, **SMALL).state_dict()
+    )
+    attach_pool_teacher(model, None)
+    torch.testing.assert_close(model.encode(moves, black, handicap, features), plain)
+
+
+def test_pool_weight_teacher_trains_and_comes_back_with_the_checkpoint(cfg, tmp_path):
+    cfg["train"].update(
+        {"objective": "nextmove", "d4": False, "checkpoint": str(tmp_path / "pre" / "final.pt")}
+    )
+    pre = train_moveseq(cfg)
+    teacher_state = torch.load(pre, weights_only=False)["state"]
+    cfg["train"].update(
+        {
+            "objective": "arcface",
+            "init_checkpoint": str(pre),
+            "pool_weight_teacher": str(pre),
+            "pool_gamma": 0.5,
+            "checkpoint": str(tmp_path / "arc" / "final.pt"),
+        }
+    )
+    out = train_moveseq(cfg)
+    saved = torch.load(out, weights_only=False)
+    assert saved["pool_teacher"] == {"path": str(pre), "gamma": 0.5}
+    model = load_checkpoint(out, torch.device("cpu"))
+    teacher = model.pool_teacher
+    assert teacher.gamma == 0.5
+    for key, value in teacher_state.items():
+        torch.testing.assert_close(teacher.encoder.state_dict()[key], value)
+    assert not any(k.startswith("pool_teacher") for k in saved["state"])
+
+
+def test_pool_weight_teacher_needs_arcface(cfg, tmp_path):
+    cfg["train"].update({"objective": "nextmove", "d4": False, "pool_weight_teacher": "x.pt"})
+    with pytest.raises(ValueError, match="pool_weight_teacher works with train.objective=arcface"):
         train_moveseq(cfg)
