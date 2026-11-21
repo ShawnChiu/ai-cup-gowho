@@ -651,6 +651,9 @@ def train_moveseq(cfg) -> Path:
     # nextmove only: stop after max_hours, or once the held-out next-move top-1
     # gained less than min_hourly_gain since the previous check (every checkpoint_hours).
     max_hours = cfg.dotted("train.max_hours", None)
+    max_steps = cfg.dotted("train.max_steps", None)
+    if max_steps is not None and next_head is None:
+        raise ValueError("train.max_steps is only for train.objective=nextmove")
     every_hours = cfg.dotted("train.checkpoint_hours", 1.0)
     min_gain = cfg.dotted("train.min_hourly_gain", None)
     use_d4 = cfg.dotted("train.d4", False)
@@ -786,6 +789,9 @@ def train_moveseq(cfg) -> Path:
             if max_hours is not None and hours >= max_hours:
                 log.info("%.2fh reached train.max_hours=%g: stopping", hours, max_hours)
                 stop = True
+            if max_steps is not None and step >= max_steps:
+                log.info("step %d reached train.max_steps: stopping", step)
+                stop = True
             if stop:
                 break
         if next_head is not None:
@@ -827,6 +833,7 @@ def train_moveseq(cfg) -> Path:
         extra_info["enrolled"] = enrolled.player_ids.tolist()
     if next_head is not None:
         extra_info["next_head"] = next_head.state_dict()
+        extra_info["step"] = step
         extra_info["next_move_top1"] = holdout_next_move(model)
         log.info("held-out next-move top1 of the saved model %.4f", extra_info["next_move_top1"])
     save_checkpoint(out, final, extra_info)

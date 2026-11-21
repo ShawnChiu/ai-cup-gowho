@@ -809,6 +809,20 @@ def test_next_move_pretraining_stops_at_max_hours(cfg, tmp_path):
     assert not (tmp_path / "ckpt" / "epoch_001.pt").exists()
 
 
+def test_next_move_pretraining_stops_at_max_steps(cfg, tmp_path):
+    # A check after every step leaves one hour_xx.pt per step taken.
+    cfg["train"].update(
+        {"objective": "nextmove", "d4": False, "max_steps": 2, "checkpoint_hours": 1e-9}
+    )
+    train_moveseq(cfg)
+    assert torch.load(tmp_path / "ckpt" / "hour_02.pt", weights_only=False)["step"] == 2
+    assert not (tmp_path / "ckpt" / "hour_03.pt").exists()
+    assert torch.load(tmp_path / "ckpt" / "final.pt", weights_only=False)["step"] == 2
+    cfg["train"]["objective"] = "arcface"
+    with pytest.raises(ValueError, match="max_steps is only for"):
+        train_moveseq(cfg)
+
+
 def test_next_move_pretraining_rejects_d4(cfg):
     cfg["train"]["objective"] = "nextmove"
     with pytest.raises(ValueError, match="without train.proto and train.d4"):
