@@ -50,5 +50,4 @@
 - Commit 訊息遵守 [Conventional Commits](https://www.conventionalcommits.org/zh-hant/v1.0.0/)，內容用精簡的中文，例如 `feat(scripts): 新增 fusion_sweep 一次掃融合權重`。
 - 分支依用途命名為 `feat/...`、`fix/...`、`docs/...`、`refactor/...` 等，前綴與 commit type 一致。
 - PR 的 base 是 `dev`，不直接 push 到 `dev` 或 `main`。
-- 發 PR 時請在 Reviewers 指定對應的隊友。
 - 每個 PR 都要用中文寫清楚描述，不要留空。
