@@ -157,6 +157,46 @@ def test_spatial_bias_looks_up_the_board_offset():
     assert mask[0, 3, 0] == 37 * 37  # padded query, real key: the PAD slot
 
 
+def _spatial_mask_indexing(spatial, row, col, valid, keep, causal):
+    """The first (slow) version of ``_spatial_mask``: plain indexing and masked_fill."""
+    heads = spatial.shape[0]
+    batch, length = row.shape
+    index = (row[:, :, None] - row[:, None, :] + 18) * 37 + (col[:, :, None] - col[:, None, :] + 18)
+    index = torch.where(valid[:, :, None] & valid[:, None, :], index, 37 * 37)
+    bias = spatial[:, index].transpose(0, 1)
+    blocked = ~keep[:, None, None, :]
+    if causal is not None:
+        blocked = blocked | causal[None, None]
+    bias = bias.masked_fill(blocked, float("-inf"))
+    return bias.reshape(batch * heads, length, length)
+
+
+@pytest.mark.parametrize("causal", [False, True])
+def test_spatial_mask_matches_plain_indexing_with_its_gradient(causal):
+    torch.manual_seed(1)
+    model = MoveSequenceModel(3, exact_features=0, spatial_bias=True, **SMALL)
+    with torch.no_grad():
+        model.spatial.normal_()
+    games = [_spread_game(0), _spread_game(1)[:25], _spread_game(2)[:7]]
+    moves = torch.from_numpy(pad_games(games, 40)).long()
+    row, col, valid = moves // 19, moves % 19, moves != PAD
+    keep = valid & (torch.rand(valid.shape) > 0.2)
+    mask = torch.ones(40, 40, dtype=torch.bool).triu(1) if causal else None
+    fast = model._spatial_mask(row, col, valid, keep, mask, torch.float32)
+    table = model.spatial.detach().clone().requires_grad_()
+    slow = _spatial_mask_indexing(table, row, col, valid, keep, mask)
+    assert fast.shape == slow.shape and fast.dtype == torch.float32
+    assert torch.equal(torch.isinf(fast), torch.isinf(slow))
+    finite = ~torch.isinf(slow)
+    torch.testing.assert_close(fast[finite], slow[finite])
+    weight = torch.randn(slow.shape).masked_fill(~finite, 0)
+    (fast.nan_to_num(neginf=0) * weight).sum().backward()
+    (slow.nan_to_num(neginf=0) * weight).sum().backward()
+    torch.testing.assert_close(model.spatial.grad, table.grad, atol=1e-4, rtol=1e-4)
+    # in the attention dtype, without an extra copy per layer
+    assert model._spatial_mask(row, col, valid, keep, mask, torch.bfloat16).dtype == torch.bfloat16
+
+
 def test_spatial_bias_starts_from_a_checkpoint_without_it(cfg, tmp_path):
     cfg["train"].update(
         {"objective": "nextmove", "d4": False, "checkpoint": str(tmp_path / "pre" / "final.pt")}

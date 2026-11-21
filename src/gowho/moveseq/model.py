@@ -92,6 +92,43 @@ def _patch_tables(radius: int):
     return torch.tensor(centre), torch.tensor(window), torch.tensor(off_board), dummy + 1
 
 
+class _OffsetBias(torch.autograd.Function):
+    """``table[:, index]`` as ``(batch, heads, L, L)`` in ``dtype`` with ``-inf``
+    where ``blocked``; the gradient of ``table`` is summed with ``bincount``.
+
+    ``table`` is ``(heads, offsets)``, ``index`` ``(batch, L, L)`` long and
+    ``blocked`` a bool mask broadcastable to it. Same values and gradient as
+    ``table[:, index].transpose(0, 1).masked_fill(blocked[:, None], -inf)``.
+    """
+
+    @staticmethod
+    def forward(ctx, table, index, blocked, dtype):
+        heads, offsets = table.shape
+        batch, length, _ = index.shape
+        blocked = blocked.expand(batch, length, length)
+        # blocked pairs read and write one extra slot that holds -inf / is dropped
+        index = index.masked_fill(blocked, offsets)
+        lookup = torch.cat([table.detach(), table.new_full((heads, 1), float("-inf"))], 1)
+        lookup = lookup.to(dtype)
+        out = torch.empty(batch, heads, length, length, dtype=dtype, device=table.device)
+        for h in range(heads):
+            out[:, h] = lookup[h][index]
+        ctx.save_for_backward(index)
+        ctx.shape = (heads, offsets, table.dtype)
+        return out
+
+    @staticmethod
+    def backward(ctx, grad):
+        (index,) = ctx.saved_tensors
+        heads, offsets, dtype = ctx.shape
+        flat = index.reshape(-1)
+        rows = [
+            torch.bincount(flat, weights=grad[:, h].reshape(-1).float(), minlength=offsets + 1)
+            for h in range(heads)
+        ]
+        return torch.stack(rows)[:, :offsets].to(dtype), None, None, None
+
+
 class MoveSequenceModel(nn.Module):
     """Encode a game's move list into one embedding; ArcFace over training players."""
 
@@ -307,18 +344,25 @@ class MoveSequenceModel(nn.Module):
 
     def _spatial_mask(self, row, col, valid, keep, causal, dtype) -> torch.Tensor:
         """Float attention mask ``(batch * heads, L, L)``: the offset bias, ``-inf``
-        on dropped or padded keys and, when ``causal`` is given, on later moves."""
+        on dropped or padded keys and, when ``causal`` is given, on later moves.
+
+        Built by :class:`_OffsetBias` straight in the dtype attention runs in, so
+        autocast does not copy it again in every layer, and its backward sums the
+        gradient per offset with ``bincount`` instead of the indexing backward,
+        which serialises the millions of repeats of each of the 1,370 offsets.
+        """
         batch, length = row.shape
         index = (row[:, :, None] - row[:, None, :] + 18) * 37 + (
             col[:, :, None] - col[:, None, :] + 18
         )
         index = torch.where(valid[:, :, None] & valid[:, None, :], index, 37 * 37)
-        bias = self.spatial[:, index].transpose(0, 1)  # (batch, heads, L, L)
-        blocked = ~keep[:, None, None, :]
+        blocked = ~keep[:, None, :]
         if causal is not None:
-            blocked = blocked | causal[None, None]
-        bias = bias.masked_fill(blocked, float("-inf"))
-        return bias.reshape(batch * self.heads, length, length).to(dtype)
+            blocked = blocked | causal[None]
+        if torch.is_autocast_enabled(row.device.type):
+            dtype = torch.get_autocast_dtype(row.device.type)
+        bias = _OffsetBias.apply(self.spatial, index, blocked, dtype)
+        return bias.view(batch * self.heads, length, length)
 
     def logits(self, embeddings: torch.Tensor, targets: torch.Tensor | None = None) -> torch.Tensor:
         """ArcFace logits over the training players; the margin applies only with ``targets``."""
