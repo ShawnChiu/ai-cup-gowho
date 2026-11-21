@@ -38,6 +38,12 @@ training games. A model tuned on one pool must only answer that pool.
 head, which then starts fresh: the way to start from a checkpoint trained on
 other players, e.g. a ``train.objective=nextmove`` one, whose head was never
 trained anyway.
+
+With ``train.objective=nextmove`` every checkpoint also stores the next-move
+head under ``next_head``. ``train.init_next_head`` starts that head from such a
+checkpoint, and ``train.freeze_encoder`` trains the head alone on a fixed
+encoder (kept in eval mode, so dropout is off): the way to give an existing
+pretrained encoder a head without changing what it computes.
 """
 
 from __future__ import annotations
@@ -355,6 +361,20 @@ def train_moveseq(cfg) -> Path:
             raise ValueError("train.objective=nextmove does not keep a weight average")
         dim = model.kwargs["dim"]
         next_head = nn.Sequential(nn.LayerNorm(dim), nn.Linear(dim, N_POINTS)).to(device)
+        head_init = cfg.dotted("train.init_next_head", None)
+        if head_init is not None:
+            saved = torch.load(
+                cfg.get_path("train.init_next_head"), map_location="cpu", weights_only=False
+            )
+            if "next_head" not in saved:
+                raise ValueError(f"{head_init} has no next_head; it predates saving it")
+            next_head.load_state_dict(saved["next_head"])
+            log.info("next-move head initialised from %s", head_init)
+    elif cfg.dotted("train.init_next_head", None) or cfg.dotted("train.freeze_encoder", False):
+        raise ValueError(
+            "train.init_next_head and train.freeze_encoder need train.objective=nextmove"
+        )
+    freeze = next_head is not None and cfg.dotted("train.freeze_encoder", False)
     init = cfg.dotted("train.init_checkpoint", None)
     if init is not None:
         checkpoint = torch.load(
@@ -601,7 +621,9 @@ def train_moveseq(cfg) -> Path:
     if steps_per_epoch == 0:
         raise ValueError(f"{n_train} games do not fill one batch of {batch_size}")
     total_steps = steps_per_epoch * epochs
-    parameters = list(model.parameters())
+    parameters = [] if freeze else list(model.parameters())
+    if freeze:
+        model.requires_grad_(False)
     if next_head is not None:
         parameters += list(next_head.parameters())
     optimizer = torch.optim.AdamW(
@@ -658,7 +680,7 @@ def train_moveseq(cfg) -> Path:
             started = time.time()
             redraw_extra()
             log.info("epoch %d: external games redrawn in %.0fs", epoch, time.time() - started)
-        model.train()
+        model.train(not freeze)
         order = torch.randperm(n_train, device=device, generator=generator)
         started = time.time()
         running = 0.0
@@ -715,7 +737,7 @@ def train_moveseq(cfg) -> Path:
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             if grad_clip:
-                nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+                nn.utils.clip_grad_norm_(parameters if freeze else model.parameters(), grad_clip)
             optimizer.step()
             scheduler.step()
             if average is not None:
@@ -740,7 +762,12 @@ def train_moveseq(cfg) -> Path:
                 save_checkpoint(
                     checkpoint_dir / f"hour_{len(accuracies):02d}.pt",
                     model,
-                    {"epoch": epoch, "step": step, "next_move_top1": accuracies[-1]},
+                    {
+                        "epoch": epoch,
+                        "step": step,
+                        "next_move_top1": accuracies[-1],
+                        "next_head": next_head.state_dict(),
+                    },
                 )
                 log.info("%.2fh step %d: held-out next-move top1 %.4f", hours, step, accuracies[-1])
                 next_check += every_hours
@@ -792,6 +819,10 @@ def train_moveseq(cfg) -> Path:
     }
     if enrolled is not None:
         extra_info["enrolled"] = enrolled.player_ids.tolist()
+    if next_head is not None:
+        extra_info["next_head"] = next_head.state_dict()
+        extra_info["next_move_top1"] = holdout_next_move(model)
+        log.info("held-out next-move top1 of the saved model %.4f", extra_info["next_move_top1"])
     save_checkpoint(out, final, extra_info)
     log.info("checkpoint written to %s", out)
     return out
