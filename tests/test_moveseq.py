@@ -21,10 +21,14 @@ from gowho.moveseq.model import PAD, MoveSequenceModel, pad_games  # noqa: E402
 from gowho.moveseq.training import (  # noqa: E402
     PlayerBatches,
     WeightAverage,
+    confusion_groups,
+    draw_confusion_batch,
     extra_games,
     next_move_logits,
     prototype_loss,
+    supcon_loss,
     train_moveseq,
+    two_games_each,
     within_handicap,
 )
 from gowho.sgf import moves_to_sgf  # noqa: E402
@@ -562,6 +566,69 @@ def test_enroll_trains_on_the_gallery(cfg, tmp_path):
     tuned = load_checkpoint(train_moveseq(cfg), torch.device("cpu"))
     start = load_checkpoint(first, torch.device("cpu"))
     assert not torch.equal(tuned.identity_head.weight[:2], start.identity_head.weight)
+
+
+def test_confusion_groups_use_same_colour_prototypes():
+    # Players 0 and 1 look alike as black only; 2 is far; 3 matches 0 only as white.
+    owner = np.array([0, 0, 1, 1, 2, 2, 3, 3])
+    black = np.array([True, False, True, False, True, False, True, False])
+    e = np.array(
+        [[1, 0, 0], [0, 1, 0], [1, 0.1, 0], [0, 0, 1], [0, 0, 1], [1, 0, 0], [0, 0, 1], [0, 1, 0]],
+        dtype=float,
+    )
+    groups = confusion_groups(e, owner, black, 2)
+    assert groups.shape == (4, 2)
+    assert (groups != np.arange(4)[:, None]).all()
+    # 0~1 (black cos ~1, white 0) and 0~3 (black 0, white 1) tie near 0.5; 2 is ~0.
+    assert set(groups[0]) == {1, 3}
+    with pytest.raises(ValueError, match="enroll_confusion"):
+        confusion_groups(e, owner, black, 4)
+
+
+def test_confusion_batch_draws_distinct_candidates():
+    rng = np.random.default_rng(0)
+    groups = np.array([[1, 2], [0, 2], [0, 1], [4, 5], [3, 5], [3, 4], [7, 0], [6, 0]])
+    for _ in range(20):
+        who = draw_confusion_batch(rng, groups, 5)
+        assert len(who) == 5 and len(set(who)) == 5
+        seeds_with_group = [s for s in who if set(groups[s]) <= set(who)]
+        assert seeds_with_group, who
+    counts = np.array([3, 1, 2, 2, 2, 2, 2, 2])
+    start = np.cumsum(counts) - counts
+    rows = two_games_each(rng, np.arange(8), start, counts).reshape(8, 2)
+    owner = np.repeat(np.arange(8), counts)
+    assert (owner[rows] == np.arange(8)[:, None]).all()
+    assert (rows[:, 0] != rows[:, 1])[counts > 1].all()
+
+
+def test_supcon_loss_prefers_grouped_embeddings():
+    labels = torch.tensor([0, 0, 1, 1, 2])
+    tight = torch.tensor([[1, 0.0], [1, 0.05], [0, 1.0], [0.05, 1], [-1, 0.0]])
+    mixed = torch.tensor([[1, 0.0], [0, 1.0], [1, 0.05], [0.05, 1], [-1, 0.0]])
+    assert supcon_loss(tight, labels, 0.1) < supcon_loss(mixed, labels, 0.1)
+    assert supcon_loss(tight, torch.arange(5), 0.1).item() == 0.0  # no positives
+
+
+def test_enroll_by_confusion_group_with_supcon(cfg, tmp_path):
+    first = train_moveseq(cfg)
+    cfg["train"].update(
+        {
+            "init_checkpoint": str(first),
+            "enroll": str(_pool(tmp_path / "candidates.csv", n_players=4)),
+            "steps": 3,
+            "batch_size": 6,
+            "enroll_batch": 4,
+            "enroll_confusion": 1,
+            "enroll_supcon": 0.5,
+            "log_every": 1,
+            "checkpoint": str(tmp_path / "enrolled" / "final.pt"),
+        }
+    )
+    tuned = load_checkpoint(train_moveseq(cfg), torch.device("cpu"))
+    assert tuned.identity_head.weight.shape[0] == 2 + 4
+    cfg["train"]["enroll_batch"] = 3
+    with pytest.raises(ValueError, match="even"):
+        train_moveseq(cfg)
 
 
 def test_enroll_needs_a_start_and_a_length(cfg, tmp_path):

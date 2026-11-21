@@ -67,6 +67,14 @@ train:
   enroll: null
   steps: null
   enroll_batch: null
+  # With enroll_confusion: k (> 0), the gallery games come by confusion group:
+  # seed candidates plus their k nearest (starting encoder's same-colour
+  # prototypes), random fill, two games each (enroll_batch must be even).
+  # enroll_supcon: lambda adds lambda x SupCon (temperature enroll_supcon_tau)
+  # over those gallery games. null = off.
+  enroll_confusion: null
+  enroll_supcon: null
+  enroll_supcon_tau: 0.1
   # GE2E-style prototype loss: batches of `players` x `games_per_player`, each
   # game scored against the batch's per-player means (its own leave-one-out),
   # plus arcface_weight x the ArcFace loss. players: 0 = off (plain ArcFace).

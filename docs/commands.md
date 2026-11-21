@@ -149,6 +149,8 @@ python -m gowho.cli moveseq-train --config configs/moveseq.yaml --set run.name=<
 | `train.feature_cache` | — | 真實盤面特徵的快取檔路徑（檔名會加上特徵版本） |
 | `train.max_handicap` | — | 設成 `1` 排除 HD ≥ 2 的讓子棋 |
 | `train.enroll` | — | 候選池 CSV（格式同評分集的 `candidates.csv`）：從 `train.init_checkpoint` 開始，把每位候選人加成一個 ArcFace 類別，微調 `train.steps` 步。微調過的模型只能回答同一個候選池 |
+| `train.enroll_confusion` | — | 分池微調時 gallery 那半個 batch 改用混淆群抽：幾位種子候選人加上各自最像的 k 位（起點 encoder 的同色原型 cos，只用 gallery），不足隨機補，每人 2 盤；`train.enroll_batch` 要是偶數 |
+| `train.enroll_supcon` | — | 分池微調時在 gallery 那些盤上加 λ × SupCon（溫度 `train.enroll_supcon_tau`，預設 0.1） |
 
 ## 外部棋譜（OGS）
 

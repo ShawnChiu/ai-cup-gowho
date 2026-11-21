@@ -34,6 +34,14 @@ then ``train.steps`` steps long, and ``train.enroll_batch`` games of every batch
 come from the gallery (candidates drawn uniformly), the rest from the usual
 training games. A model tuned on one pool must only answer that pool.
 
+``train.enroll_confusion`` (k > 0) draws the gallery part of each batch by
+confusion group instead: a few seed candidates, each with its k nearest
+candidates (cosine of the starting encoder's same-colour prototypes, gallery
+only), filled up with random ones, two games each, so that every batch holds
+the look-alikes the pool has to tell apart. ``train.enroll_supcon`` (lambda > 0)
+adds lambda times a supervised contrastive loss (temperature
+``train.enroll_supcon_tau``) over those gallery games to the ArcFace loss.
+
 ``train.init_skip_head`` loads ``train.init_checkpoint`` without its ArcFace
 head, which then starts fresh: the way to start from a checkpoint trained on
 other players, e.g. a ``train.objective=nextmove`` one, whose head was never
@@ -202,11 +210,16 @@ def enrolment(cfg, exact_features: int, max_moves: int) -> Enrolment | None:
 
 
 @torch.no_grad()
-def add_enrolled_classes(model: MoveSequenceModel, enrolled: Enrolment, **embed_kwargs) -> None:
+def add_enrolled_classes(
+    model: MoveSequenceModel, enrolled: Enrolment, **embed_kwargs
+) -> torch.Tensor:
     """Append one ArcFace class per candidate, at its mean gallery embedding.
 
     The rows are scaled to the median norm of the existing ones: the head only
     looks at directions, but the norm sets how fast AdamW turns a row.
+
+    Returns:
+        the starting encoder's L2-normalised gallery embeddings, ``(games, dim)``.
     """
     embeddings = F.normalize(torch.from_numpy(enrolled.games.embed(model, **embed_kwargs)), dim=-1)
     owner = torch.from_numpy(enrolled.owner)
@@ -214,6 +227,79 @@ def add_enrolled_classes(model: MoveSequenceModel, enrolled: Enrolment, **embed_
     old = model.identity_head.weight
     rows = F.normalize(means, dim=-1) * old.norm(dim=1).median().cpu()
     model.identity_head.weight = nn.Parameter(torch.cat([old, rows.to(old)]))
+    return embeddings
+
+
+def confusion_groups(
+    embeddings: np.ndarray, owner: np.ndarray, black: np.ndarray, k: int
+) -> np.ndarray:
+    """Each candidate's ``k`` nearest other candidates, ``(players, k)``.
+
+    Similarity is the cosine of the two candidates' same-colour prototypes
+    (mean L2-normalised embedding of their black, resp. white, games),
+    averaged over the colours both of them have; pairs sharing no colour fall
+    back to the all-games prototypes.
+    """
+    e = embeddings / np.linalg.norm(embeddings, axis=1, keepdims=True)
+    n = int(owner.max()) + 1
+    if not 0 < k < n:
+        raise ValueError(f"train.enroll_confusion must be 1..{n - 1}, got {k}")
+
+    def protos(mask):
+        sums = np.zeros((n, e.shape[1]))
+        np.add.at(sums, owner[mask], e[mask])
+        has = np.bincount(owner[mask], minlength=n) > 0
+        norm = np.linalg.norm(sums, axis=1, keepdims=True)
+        return np.where(has[:, None], sums / np.maximum(norm, 1e-12), 0.0), has
+
+    total, count = np.zeros((n, n)), np.zeros((n, n))
+    for colour in (True, False):
+        p, has = protos(black == colour)
+        both = has[:, None] & has[None, :]
+        total += np.where(both, p @ p.T, 0.0)
+        count += both
+    p, _ = protos(np.ones(len(owner), bool))
+    sim = np.where(count > 0, total / np.maximum(count, 1), p @ p.T)
+    np.fill_diagonal(sim, -np.inf)
+    return np.argsort(-sim, axis=1, kind="stable")[:, :k]
+
+
+def draw_confusion_batch(rng: np.random.Generator, groups: np.ndarray, players: int) -> np.ndarray:
+    """``players`` distinct candidates: seeds with their confusion groups, then random fill."""
+    n, k = groups.shape
+    seeds = rng.choice(n, size=max(1, players // (k + 1)), replace=False)
+    chosen = np.unique(np.concatenate([seeds, groups[seeds].ravel()]))
+    rng.shuffle(chosen)
+    chosen = chosen[:players]
+    if len(chosen) < players:
+        rest = np.setdiff1d(np.arange(n), chosen)
+        chosen = np.concatenate([chosen, rng.choice(rest, players - len(chosen), replace=False)])
+    return chosen
+
+
+def two_games_each(
+    rng: np.random.Generator, who: np.ndarray, start: np.ndarray, counts: np.ndarray
+) -> np.ndarray:
+    """Two distinct gallery rows of every candidate in ``who`` (the same row twice if it has one)."""
+    c = counts[who]
+    first = (rng.random(len(c)) * c).astype(np.int64)
+    second = (first + 1 + (rng.random(len(c)) * (c - 1)).astype(np.int64)) % c
+    return np.stack([start[who] + first, start[who] + second], 1).ravel()
+
+
+def supcon_loss(embeddings: torch.Tensor, labels: torch.Tensor, tau: float) -> torch.Tensor:
+    """Supervised contrastive loss (Khosla et al. 2020, L_out), mean over anchors with a positive."""
+    z = F.normalize(embeddings.float(), dim=-1)
+    self_mask = torch.eye(len(z), dtype=torch.bool, device=z.device)
+    logits = (z @ z.T / tau).masked_fill(self_mask, float("-inf"))
+    log_prob = logits - torch.logsumexp(logits, dim=1, keepdim=True)
+    positive = (labels[:, None] == labels[None, :]) & ~self_mask
+    n_pos = positive.sum(1)
+    has = n_pos > 0
+    if not has.any():
+        return z.sum() * 0.0
+    per_anchor = -log_prob.masked_fill(~positive, 0.0).sum(1) / n_pos.clamp(min=1)
+    return per_anchor[has].mean()
 
 
 def _join(arrays: list[np.ndarray]) -> np.ndarray:
@@ -385,7 +471,7 @@ def train_moveseq(cfg) -> Path:
             raise ValueError("train.enroll needs train.init_checkpoint to start from")
         if next_head is not None:
             raise ValueError("train.enroll works with train.objective=arcface only")
-        add_enrolled_classes(model, enrolled, **embed_kwargs)
+        start_embeddings = add_enrolled_classes(model, enrolled, **embed_kwargs)
         log.info(
             "enrolled %d candidates (%d gallery games) of %s as classes %d..%d",
             enrolled.n_players,
@@ -590,6 +676,27 @@ def train_moveseq(cfg) -> Path:
         counts = np.bincount(enrolled.owner, minlength=enrolled.n_players)
         gallery_start = torch.from_numpy(np.cumsum(counts) - counts).to(device)
         gallery_count = torch.from_numpy(counts).to(device)
+        confusion = cfg.dotted("train.enroll_confusion", None) or 0
+        supcon_weight = cfg.dotted("train.enroll_supcon", None) or 0.0
+        supcon_tau = cfg.dotted("train.enroll_supcon_tau", 0.1)
+        groups = group_rng = None
+        if confusion:
+            if enroll_batch % 2:
+                raise ValueError("train.enroll_confusion needs an even train.enroll_batch")
+            if (np.diff(enrolled.owner) < 0).any():
+                raise ValueError("enrolled games must be sorted by candidate")
+            groups = confusion_groups(
+                start_embeddings.numpy(), enrolled.owner, enrolled.games.black, confusion
+            )
+            group_rng = np.random.default_rng(seed)
+            start_np = np.cumsum(counts) - counts
+            log.info(
+                "gallery games by confusion group: %d candidates (seeds + %d nearest) x 2 games",
+                enroll_batch // 2,
+                confusion,
+            )
+        if supcon_weight:
+            log.info("plus %g x SupCon (tau %g) over the gallery games", supcon_weight, supcon_tau)
         log.info(
             "%d steps of %d training + %d gallery games",
             steps,
@@ -661,17 +768,23 @@ def train_moveseq(cfg) -> Path:
         model.train()
         order = torch.randperm(n_train, device=device, generator=generator)
         started = time.time()
-        running = 0.0
+        running = running_arc = 0.0
         for i in range(steps_per_epoch):
             if enrolled is not None:
                 index = torch.randint(
                     n_train, (batch_size - enroll_batch,), device=device, generator=generator
                 )
-                who = torch.randint(
-                    enrolled.n_players, (enroll_batch,), device=device, generator=generator
-                )
-                within = torch.rand(enroll_batch, device=device, generator=generator)
-                picked = gallery_start[who] + (within * gallery_count[who]).long()
+                if groups is None:
+                    who = torch.randint(
+                        enrolled.n_players, (enroll_batch,), device=device, generator=generator
+                    )
+                    within = torch.rand(enroll_batch, device=device, generator=generator)
+                    picked = gallery_start[who] + (within * gallery_count[who]).long()
+                else:
+                    who_np = draw_confusion_batch(group_rng, groups, enroll_batch // 2)
+                    picked = torch.from_numpy(
+                        two_games_each(group_rng, who_np, start_np, counts)
+                    ).to(device)
                 batch_moves = torch.cat([moves[index], gallery_moves[picked]]).long()
                 batch_black = torch.cat([black[index], gallery_black[picked]])
                 batch_handicap = torch.cat([handicap[index], gallery_handicap[picked]])
@@ -708,6 +821,11 @@ def train_moveseq(cfg) -> Path:
                 loss = arcface_weight * criterion(
                     model.logits(embeddings, batch_target), batch_target
                 )
+                if enrolled is not None and supcon_weight:
+                    arc_part = loss.item()
+                    loss = loss + supcon_weight * supcon_loss(
+                        embeddings[-enroll_batch:], batch_target[-enroll_batch:], supcon_tau
+                    )
             if sampler is not None and proto_weight:
                 loss = loss + proto_weight * prototype_loss(
                     embeddings, proto_games, proto_temperature
@@ -722,6 +840,8 @@ def train_moveseq(cfg) -> Path:
                 average.update(model)
             step += 1
             running = loss.item() if i == 0 else 0.98 * running + 0.02 * loss.item()
+            if enrolled is not None and supcon_weight:
+                running_arc = arc_part if i == 0 else 0.98 * running_arc + 0.02 * arc_part
             if log_every and step % log_every == 0:
                 log.info(
                     "epoch %d step %d/%d loss %.3f lr %.2e %.1f it/s",
@@ -732,6 +852,8 @@ def train_moveseq(cfg) -> Path:
                     scheduler.get_last_lr()[0],
                     (i + 1) / (time.time() - started),
                 )
+                if enrolled is not None and supcon_weight:
+                    log.info("step %d arcface loss %.3f", step, running_arc)
             if next_head is None:
                 continue
             hours = (time.time() - run_started) / 3600
