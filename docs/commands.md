@@ -175,7 +175,7 @@ python -m gowho.cli moveseq-train --config configs/moveseq.yaml --set run.name=<
 | `external.sources` | — | 放壓縮檔或 `.sgf` 的資料夾或單一檔案 |
 | `external.tests_dir` | `data/raw_tests_20261108_extract/tests` | 官方考卷；必填，`null` 會跳過檢查（只給測試用） |
 | `external.sevenzip` | `7z` | 讀 `.7z` 用的 7-Zip 執行檔 |
-| `external.id_prefix` | `fox` | `player_id` 前綴 |
+| `external.id_prefix` | `fox` | `player_id` 前綴；`ogs.yaml` 設成 `ogs` |
 | `external.exclude_names`／`min_rank` | `null`／`null` | 排除的暱稱 regex、段位中位數下限 |
 | `external.min_games`／`max_games_per_player`／`max_players` | `20`／`300`／`null` | 玩家門檻、每人上限、玩家數上限（隨機抽，`external.seed`） |
 | `external.match_moves` | `60` | 用前幾手比對比賽資料 |
