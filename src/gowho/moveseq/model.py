@@ -21,6 +21,7 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 from torch import nn
+from torch.utils.checkpoint import checkpoint as recompute
 
 from ..models.heads import ArcFaceHead
 from .features import MAX_MOVES, WINDOW
@@ -236,6 +237,7 @@ class MoveSequenceModel(nn.Module):
         features: torch.Tensor | None = None,
         d4: torch.Tensor | None = None,
         causal: bool = False,
+        checkpoint: bool = False,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Encoder outputs before pooling and which of them :meth:`encode` averages.
 
@@ -252,6 +254,9 @@ class MoveSequenceModel(nn.Module):
                 **untransformed** game -- ``d4`` permutes the windows here.
             d4: ``(batch,)`` long in 0..7, a board symmetry per game, or None.
             causal: let each move attend only to itself and earlier moves.
+            checkpoint: while gradients are on, keep only each transformer layer's
+                input and recompute the layer in the backward pass (activation
+                checkpointing). Same outputs and gradients, much less memory.
         """
         batch, length = moves.shape
         if length > self.max_moves:
@@ -286,8 +291,32 @@ class MoveSequenceModel(nn.Module):
         mask = None
         if causal:
             mask = torch.ones(length, length, dtype=torch.bool, device=moves.device).triu(1)
-        hidden = self.tf(x, mask=mask, src_key_padding_mask=~keep)
+        if checkpoint and torch.is_grad_enabled():
+            hidden = self._checkpointed(x, mask, ~keep, causal)
+        else:
+            hidden = self.tf(x, mask=mask, src_key_padding_mask=~keep)
         return hidden, keep & mine
+
+    def _checkpointed(self, x, mask, padding, causal: bool) -> torch.Tensor:
+        """``self.tf`` layer by layer, each under :func:`torch.utils.checkpoint`.
+
+        Each layer canonicalises the boolean masks itself, exactly as
+        ``nn.TransformerEncoder`` would; the RNG state is saved so dropout
+        recomputes the same way.
+        """
+        for layer in self.tf.layers:
+            x = recompute(
+                layer,
+                x,
+                mask,
+                padding,
+                causal,
+                use_reentrant=False,
+                preserve_rng_state=True,
+            )
+        if self.tf.norm is not None:
+            x = self.tf.norm(x)
+        return x
 
     def logits(self, embeddings: torch.Tensor, targets: torch.Tensor | None = None) -> torch.Tensor:
         """ArcFace logits over the training players; the margin applies only with ``targets``."""

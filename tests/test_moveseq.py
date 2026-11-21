@@ -802,6 +802,72 @@ def test_next_move_weight_keeps_the_saved_head_and_changes_the_encoder(cfg, tmp_
     assert any(not k.startswith("identity_head.") for k in changed), changed
 
 
+@pytest.mark.parametrize("exact", [0, 1])
+def test_checkpointed_causal_forward_has_the_same_loss_and_gradients(exact):
+    small = {**SMALL, "layers": 2, "dropout": 0.1}
+    model = MoveSequenceModel(5, exact_features=exact, token_dropout=0.1, **small).train()
+    head = torch.nn.Sequential(torch.nn.LayerNorm(16), torch.nn.Linear(16, 361))
+    games = [_spread_game(0), _spread_game(1)[:25], _fighting_game(seed=3, n_moves=40)]
+    moves = torch.from_numpy(pad_games(games, 40)).long()
+    features = torch.from_numpy(move_features(games, exact, 40)) if exact else None
+    black, handicap = torch.tensor([True, False, True]), torch.tensor([False, True, False])
+    params = [*model.parameters(), *head.parameters()]
+
+    def run(checkpoint):
+        torch.manual_seed(0)
+        model.zero_grad(set_to_none=True)
+        head.zero_grad(set_to_none=True)
+        logits, played = next_move_logits(
+            model, head, moves, black, handicap, features, checkpoint=checkpoint
+        )
+        loss = torch.nn.functional.cross_entropy(logits, played)
+        loss.backward()
+        return loss.detach(), [None if p.grad is None else p.grad.clone() for p in params]
+
+    plain_loss, plain_grads = run(False)
+    kept_loss, kept_grads = run(True)
+    torch.testing.assert_close(kept_loss, plain_loss, atol=1e-5, rtol=0)
+    for kept, plain in zip(kept_grads, plain_grads, strict=True):
+        if plain is None:
+            assert kept is None
+        else:
+            torch.testing.assert_close(kept, plain, atol=1e-5, rtol=0)
+    with torch.no_grad():
+        torch.manual_seed(0)
+        model.eval()
+        hidden, _ = model.encode_tokens(moves, black, handicap, features, causal=True)
+        again, _ = model.encode_tokens(
+            moves, black, handicap, features, causal=True, checkpoint=True
+        )
+    torch.testing.assert_close(again, hidden)
+
+
+def test_next_move_checkpoint_trains_the_same_model(cfg, tmp_path):
+    pre = _pretrained(cfg, tmp_path)
+    cfg["train"].update(
+        {
+            "next_move_weight": 1.0,
+            "init_next_head": str(pre),
+            "checkpoint": str(tmp_path / "plain" / "final.pt"),
+        }
+    )
+    plain = torch.load(train_moveseq(cfg), weights_only=False)
+    cfg["train"].update(
+        {"next_move_checkpoint": True, "checkpoint": str(tmp_path / "kept" / "final.pt")}
+    )
+    kept = torch.load(train_moveseq(cfg), weights_only=False)
+    for key, value in plain["state"].items():
+        torch.testing.assert_close(kept["state"][key], value, atol=1e-5, rtol=0)
+    for key, value in plain["next_head"].items():
+        torch.testing.assert_close(kept["next_head"][key], value, atol=1e-5, rtol=0)
+
+
+def test_next_move_checkpoint_needs_the_next_move_loss(cfg):
+    cfg["train"]["next_move_checkpoint"] = True
+    with pytest.raises(ValueError, match="next_move_checkpoint needs"):
+        train_moveseq(cfg)
+
+
 def test_next_move_weight_rejects_other_objectives(cfg, tmp_path):
     first = train_moveseq(cfg)
     cfg["train"].update({"objective": "nextmove", "d4": False, "next_move_weight": 1.0})

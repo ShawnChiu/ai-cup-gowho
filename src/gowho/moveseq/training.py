@@ -50,7 +50,10 @@ ArcFace training: every batch also runs the causal forward and adds that weight
 times the next-move cross-entropy (both players' moves, as in pretraining). Its
 head starts from ``train.init_next_head`` when given and is saved under
 ``next_head``; every epoch also logs the held-out next-move top-1.
-``train.stop_after_epochs`` ends training after that many epochs while the
+``train.next_move_checkpoint`` (default false) recomputes that causal forward's
+transformer layers in the backward pass instead of storing their activations
+(activation checkpointing): the same model and gradients, for the GPU memory the
+second forward would otherwise take. ``train.stop_after_epochs`` ends training after that many epochs while the
 learning-rate schedule still spans ``train.epochs`` (a proxy run of a longer one).
 """
 
@@ -324,13 +327,17 @@ def next_move_logits(
     black: torch.Tensor,
     handicap: torch.Tensor,
     features: torch.Tensor | None = None,
+    checkpoint: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Logits over the 361 points for every move after the first, and the moves played.
 
     The encoder runs with a causal mask, so the output at move ``t`` has seen moves
-    ``0..t`` only; both players' moves are predicted.
+    ``0..t`` only; both players' moves are predicted. ``checkpoint`` recomputes the
+    encoder layers in the backward pass instead of keeping their activations.
     """
-    hidden, _ = model.encode_tokens(moves, black, handicap, features, causal=True)
+    hidden, _ = model.encode_tokens(
+        moves, black, handicap, features, causal=True, checkpoint=checkpoint
+    )
     target = moves[:, 1:]
     ok = (target != PAD) & (moves[:, :-1] != PAD)
     return head(hidden[:, :-1][ok]).float(), target[ok].long()
@@ -383,6 +390,9 @@ def train_moveseq(cfg) -> Path:
         raise ValueError(f"train.next_move_weight must be >= 0, got {move_weight}")
     if move_weight and next_head is not None:
         raise ValueError("train.next_move_weight is for train.objective=arcface")
+    move_checkpoint = bool(cfg.dotted("train.next_move_checkpoint", False))
+    if move_checkpoint and not move_weight:
+        raise ValueError("train.next_move_checkpoint needs train.next_move_weight > 0")
     aux_head = None
     if move_weight:
         dim = model.kwargs["dim"]
@@ -775,6 +785,7 @@ def train_moveseq(cfg) -> Path:
                             batch_black,
                             batch_handicap,
                             batch_features,
+                            checkpoint=move_checkpoint,
                         )
                     move_loss = criterion(logits, played)
                     loss = loss + move_weight * move_loss
