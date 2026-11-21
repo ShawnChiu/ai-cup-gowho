@@ -10,7 +10,7 @@ import torch
 from ..models.inference import _is_black
 from ..sgf import parse_handicap, parse_moves
 from .features import move_features
-from .model import PAD, MoveSequenceModel, pad_games
+from .model import PAD, MoveSequenceModel, PoolTeacher, attach_pool_teacher, pad_games
 
 # Keys of the first prototype's checkpoints (``cfg`` instead of ``model``).
 _LEGACY_KWARGS = {
@@ -34,12 +34,31 @@ def save_checkpoint(path: Path, model: MoveSequenceModel, extra: dict | None = N
         "model": model.kwargs,
         "n_players": model.identity_head.weight.shape[0],
     }
+    teacher = model.__dict__.get("pool_teacher")
+    if teacher is not None:
+        payload["pool_teacher"] = {"path": teacher.source, "gamma": teacher.gamma}
     payload.update(extra or {})
     torch.save(payload, path)
 
 
+def load_pool_teacher(path: str | Path, gamma: float, device: torch.device) -> PoolTeacher:
+    """A next-move checkpoint (with ``next_head``) as a frozen :class:`PoolTeacher`."""
+    saved = torch.load(Path(path), map_location="cpu", weights_only=False)
+    if "next_head" not in saved:
+        raise ValueError(f"{path} has no next_head to compute p_t with")
+    encoder = load_checkpoint(path, device)
+    dim = encoder.kwargs["dim"]
+    head = torch.nn.Sequential(torch.nn.LayerNorm(dim), torch.nn.Linear(dim, PAD))
+    head.load_state_dict(saved["next_head"])
+    return PoolTeacher(encoder, head.to(device), gamma, source=str(path))
+
+
 def load_checkpoint(path: str | Path, device: torch.device) -> MoveSequenceModel:
-    """Rebuild the model a checkpoint was trained with, in eval mode."""
+    """Rebuild the model a checkpoint was trained with, in eval mode.
+
+    A model trained with ``train.pool_weight_teacher`` comes back with its pool
+    teacher attached, so it embeds games the way it was trained.
+    """
     checkpoint = torch.load(Path(path), map_location="cpu", weights_only=False)
     state = checkpoint["state"]
     if "model" in checkpoint:
@@ -53,7 +72,11 @@ def load_checkpoint(path: str | Path, device: torch.device) -> MoveSequenceModel
         state = {("identity_head.weight" if k == "weight" else k): v for k, v in state.items()}
     model = MoveSequenceModel(checkpoint["n_players"], **kwargs)
     model.load_state_dict(state)
-    return model.to(device).eval()
+    model = model.to(device).eval()
+    teacher = checkpoint.get("pool_teacher")
+    if teacher is not None:
+        attach_pool_teacher(model, load_pool_teacher(teacher["path"], teacher["gamma"], device))
+    return model
 
 
 @torch.no_grad()
