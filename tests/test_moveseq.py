@@ -719,6 +719,46 @@ def test_init_skip_head_starts_from_other_players(cfg, tmp_path):
         torch.testing.assert_close(tuned[key], value)
 
 
+def test_frozen_encoder_trains_only_the_saved_next_move_head(cfg, tmp_path):
+    cfg["train"].update(
+        {"objective": "nextmove", "d4": False, "checkpoint": str(tmp_path / "pre" / "final.pt")}
+    )
+    pre = train_moveseq(cfg)
+    saved = torch.load(pre, weights_only=False)
+    assert set(saved["next_head"]) == {"0.weight", "0.bias", "1.weight", "1.bias"}
+    assert 0.0 <= saved["next_move_top1"] <= 1.0
+    cfg["train"].update(
+        {
+            "init_checkpoint": str(pre),
+            "freeze_encoder": True,
+            "learning_rate": 0.01,
+            "checkpoint": str(tmp_path / "head" / "final.pt"),
+        }
+    )
+    head = torch.load(train_moveseq(cfg), weights_only=False)
+    for key, value in saved["state"].items():
+        torch.testing.assert_close(head["state"][key], value)
+    assert not torch.equal(head["next_head"]["1.weight"], saved["next_head"]["1.weight"])
+    # A head started from the saved one at learning rate 0 stays exactly that head.
+    cfg["train"].update(
+        {
+            "init_next_head": str(pre),
+            "learning_rate": 0.0,
+            "lr_schedule": "none",
+            "checkpoint": str(tmp_path / "same" / "final.pt"),
+        }
+    )
+    same = torch.load(train_moveseq(cfg), weights_only=False)
+    for key, value in saved["next_head"].items():
+        torch.testing.assert_close(same["next_head"][key], value)
+
+
+def test_next_head_options_need_next_move_objective(cfg):
+    cfg["train"]["freeze_encoder"] = True
+    with pytest.raises(ValueError, match="need train.objective=nextmove"):
+        train_moveseq(cfg)
+
+
 def test_enroll_rejects_next_move_objective(cfg, tmp_path):
     first = train_moveseq(cfg)
     cfg["train"].update(
