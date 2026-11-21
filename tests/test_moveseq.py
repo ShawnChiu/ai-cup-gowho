@@ -747,5 +747,131 @@ def test_next_move_pretraining_rejects_d4(cfg):
     with pytest.raises(ValueError, match="without train.proto and train.d4"):
         train_moveseq(cfg)
     cfg["train"]["objective"] = "both"
-    with pytest.raises(ValueError, match="arcface or nextmove"):
+    with pytest.raises(ValueError, match="nextmove or playerpolicy"):
+        train_moveseq(cfg)
+
+
+def test_bias_shifts_every_token_like_the_game_embedding():
+    model = MoveSequenceModel(3, exact_features=0, **SMALL).eval()
+    moves = torch.from_numpy(pad_games([_spread_game(0)[:10]], 12)).long()
+    black, handicap = torch.tensor([True]), torch.tensor([False])
+    with torch.no_grad():
+        plain, _ = model.encode_tokens(moves, black, handicap)
+        zero, _ = model.encode_tokens(moves, black, handicap, bias=torch.zeros(1, 16))
+        moved, _ = model.encode_tokens(moves, black, handicap, bias=torch.ones(1, 16))
+        model.game.weight[2] += 1.0  # black, no handicap
+        same, _ = model.encode_tokens(moves, black, handicap)
+    torch.testing.assert_close(plain, zero)
+    torch.testing.assert_close(moved, same)
+
+
+def test_own_move_logits_keep_only_the_identified_players_moves():
+    from gowho.moveseq.playerpolicy import own_move_logits
+
+    model = MoveSequenceModel(3, exact_features=0, **SMALL).eval()
+    head = torch.nn.Linear(16, 361)
+    games = [_spread_game(0)[:10], _spread_game(1)[:7]]
+    moves = torch.from_numpy(pad_games(games, 12)).long()
+    _, played, game = own_move_logits(
+        model, head, moves, torch.tensor([True, False]), torch.tensor([False, False]), None, None
+    )
+    # Black plays plies 0, 2, ...: after the first ply that is 2, 4, 6, 8; white 1, 3, 5.
+    expected = np.concatenate([games[0][2::2], games[1][1::2]]).astype(np.int64)
+    np.testing.assert_array_equal(played.numpy(), expected)
+    np.testing.assert_array_equal(game.numpy(), [0] * 4 + [1] * 3)
+
+
+def test_move_stats_add_up_per_game():
+    from gowho.moveseq.playerpolicy import own_move_logits, own_move_stats
+
+    model = MoveSequenceModel(3, exact_features=0, **SMALL).eval()
+    head = torch.nn.Linear(16, 361)
+    games = [_spread_game(g)[: 9 + g] for g in range(3)]
+    moves = pad_games(games, 12)
+    black, handicap = np.array([True, False, True]), np.zeros(3, bool)
+    z = torch.randn(3, 16)
+    stats = own_move_stats(model, head, moves, black, handicap, None, z, batch_size=2)
+    for g in range(3):
+        with torch.no_grad():
+            logits, played, _ = own_move_logits(
+                model,
+                head,
+                torch.from_numpy(moves[g : g + 1]).long(),
+                torch.tensor(black[g : g + 1]),
+                torch.tensor(handicap[g : g + 1]),
+                None,
+                z[g : g + 1],
+            )
+        lp = logits.log_softmax(1).gather(1, played[:, None]).sum()
+        assert stats.moves[g] == len(played)
+        assert stats.log_p[g] == pytest.approx(float(lp), abs=1e-4)
+
+
+def test_fitted_vector_raises_its_owners_likelihood():
+    from gowho.moveseq.playerpolicy import fit_vectors, log_likelihood_ratio, own_move_stats
+
+    torch.manual_seed(0)
+    model = MoveSequenceModel(3, exact_features=0, **SMALL).eval()
+    head = torch.nn.Linear(16, 361)
+    games = [_spread_game(g)[:12] for g in range(4)]
+    moves = pad_games(games, 12)
+    black, handicap = np.array([True, False, True, False]), np.zeros(4, bool)
+    owner = np.array([0, 0, 1, 1])
+    before = {name: p.clone() for name, p in model.state_dict().items()}
+    fitted = fit_vectors(
+        model,
+        head,
+        moves,
+        black,
+        handicap,
+        None,
+        owner,
+        torch.zeros(2, 16),
+        steps=30,
+        learning_rate=0.1,
+        games_per_step=1,
+        keep=(10,),
+    )
+    assert set(fitted) == {10, 30}
+    for name, p in model.state_dict().items():
+        torch.testing.assert_close(p, before[name])
+    z = fitted[30]
+    own = own_move_stats(model, head, moves, black, handicap, None, z[owner]).log_p
+    null = own_move_stats(model, head, moves, black, handicap, None, torch.zeros(16)).log_p
+    assert own.sum() > null.sum()
+    # Two one-game questions, each scored against both candidates: the owner wins.
+    ratio = log_likelihood_ratio(
+        model,
+        head,
+        moves[[0, 2]],
+        black[[0, 2]],
+        handicap[[0, 2]],
+        None,
+        np.array([0, 1]),
+        np.array([[0, 1], [0, 1]]),
+        z,
+        torch.zeros(16),
+    )
+    assert ratio[0, 0] > ratio[0, 1] and ratio[1, 1] > ratio[1, 0]
+
+
+def test_player_policy_training_saves_vectors_and_personal_scores(cfg, tmp_path):
+    cfg["train"].update(
+        {
+            "objective": "playerpolicy",
+            "d4": False,
+            "null_rate": 0.5,
+            "vector_learning_rate": 0.05,
+            "checkpoint": str(tmp_path / "pp" / "final.pt"),
+        }
+    )
+    saved = torch.load(train_moveseq(cfg), weights_only=False)
+    assert saved["objective"] == "playerpolicy"
+    table = saved["player_vectors"]
+    assert table.shape == (saved["n_players"] + 1, 16)
+    assert table.abs().sum() > 0
+    assert set(saved["personal"]) <= {"own_top1", "null_top1", "own_log_p", "null_log_p"}
+    assert set(saved["next_head"]) == {"0.weight", "0.bias", "1.weight", "1.bias"}
+    cfg["train"]["freeze_encoder"] = True
+    with pytest.raises(ValueError, match="trains the encoder"):
         train_moveseq(cfg)

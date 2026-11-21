@@ -236,6 +236,7 @@ class MoveSequenceModel(nn.Module):
         features: torch.Tensor | None = None,
         d4: torch.Tensor | None = None,
         causal: bool = False,
+        bias: torch.Tensor | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Encoder outputs before pooling and which of them :meth:`encode` averages.
 
@@ -252,6 +253,9 @@ class MoveSequenceModel(nn.Module):
                 **untransformed** game -- ``d4`` permutes the windows here.
             d4: ``(batch,)`` long in 0..7, a board symmetry per game, or None.
             causal: let each move attend only to itself and earlier moves.
+            bias: ``(batch, dim)`` added to every token of its game before the
+                input norm, like the colour x handicap embedding (a player vector
+                of :mod:`gowho.moveseq.playerpolicy`).
         """
         batch, length = moves.shape
         if length > self.max_moves:
@@ -274,6 +278,8 @@ class MoveSequenceModel(nn.Module):
             index[:, lag:] = torch.where(both, d_row * 37 + d_col, index[:, lag:])
             x = x + table(index)
         x = x + self.game(black.long() * 2 + handicap.long())[:, None]
+        if bias is not None:
+            x = x + bias.to(x.dtype)[:, None]
         if self.patch is not None:
             x = x + self.patch(self._approx_patch(moves, mine, x.dtype))
         if self.exact is not None:

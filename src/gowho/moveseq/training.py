@@ -44,6 +44,15 @@ head under ``next_head``. ``train.init_next_head`` starts that head from such a
 checkpoint, and ``train.freeze_encoder`` trains the head alone on a fixed
 encoder (kept in eval mode, so dropout is off): the way to give an existing
 pretrained encoder a head without changing what it computes.
+
+``train.objective=playerpolicy`` is the personal move model of
+:mod:`gowho.moveseq.playerpolicy`: like ``nextmove`` (same head, checkpoints and
+stopping), but only the identified player's moves are predicted, and that
+player's row of a vector table (``train.vector_learning_rate``, no weight decay)
+is added to every token; with probability ``train.null_rate`` the game uses the
+shared ``z_null`` row instead. Checkpoints add ``player_vectors`` (the table,
+``z_null`` last) and ``personal`` (held-out top-1 / mean log p of the own moves
+under the player's vector and under ``z_null``).
 """
 
 from __future__ import annotations
@@ -69,6 +78,7 @@ from .evaluation import EvalGames, GameBatch
 from .features import store_features
 from .inference import embed_games, save_checkpoint
 from .model import PAD, MoveSequenceModel, pad_games
+from .playerpolicy import PlayerVectors, own_move_logits, own_move_stats
 
 MODEL_KEYS = (
     "dim",
@@ -351,14 +361,16 @@ def train_moveseq(cfg) -> Path:
 
     model = build_model(cfg, n_classes).to(device)
     objective = cfg.dotted("train.objective", "arcface")
-    if objective not in ("arcface", "nextmove"):
-        raise ValueError(f"train.objective must be arcface or nextmove, got {objective!r}")
-    next_head = None
-    if objective == "nextmove":
+    if objective not in ("arcface", "nextmove", "playerpolicy"):
+        raise ValueError(
+            f"train.objective must be arcface, nextmove or playerpolicy, got {objective!r}"
+        )
+    next_head = vectors = None
+    if objective in ("nextmove", "playerpolicy"):
         if cfg.dotted("train.proto.players", 0) or cfg.dotted("train.d4", False):
-            raise ValueError("train.objective=nextmove works without train.proto and train.d4")
+            raise ValueError(f"train.objective={objective} works without train.proto and train.d4")
         if cfg.dotted("train.ema_decay", None) is not None:
-            raise ValueError("train.objective=nextmove does not keep a weight average")
+            raise ValueError(f"train.objective={objective} does not keep a weight average")
         dim = model.kwargs["dim"]
         next_head = nn.Sequential(nn.LayerNorm(dim), nn.Linear(dim, N_POINTS)).to(device)
         head_init = cfg.dotted("train.init_next_head", None)
@@ -370,6 +382,10 @@ def train_moveseq(cfg) -> Path:
                 raise ValueError(f"{head_init} has no next_head; it predates saving it")
             next_head.load_state_dict(saved["next_head"])
             log.info("next-move head initialised from %s", head_init)
+        if objective == "playerpolicy":
+            if cfg.dotted("train.freeze_encoder", False):
+                raise ValueError("train.objective=playerpolicy trains the encoder")
+            vectors = PlayerVectors(n_classes, dim).to(device)
     elif cfg.dotted("train.init_next_head", None) or cfg.dotted("train.freeze_encoder", False):
         raise ValueError(
             "train.init_next_head and train.freeze_encoder need train.objective=nextmove"
@@ -562,6 +578,47 @@ def train_moveseq(cfg) -> Path:
         model.train(was_training)
         return hit / max(total, 1)
 
+    def holdout_personal(model: MoveSequenceModel) -> dict:
+        """Held-out own moves under the player's vector and under ``z_null``."""
+        if not len(val_rows):
+            return {}
+        own = vectors(torch.from_numpy(classes[player[val_rows]]).to(device)).detach()
+        null = vectors.table.weight[vectors.null].detach()
+        args = (
+            model,
+            next_head,
+            val_moves,
+            is_black[val_rows],
+            is_handicap[val_rows],
+            val_features,
+        )
+        kwargs = {"batch_size": embed_kwargs["batch_size"], "amp": use_amp}
+        mine, anyone = own_move_stats(*args, own, **kwargs), own_move_stats(*args, null, **kwargs)
+        return {
+            "own_top1": mine.top1(),
+            "null_top1": anyone.top1(),
+            "own_log_p": mine.mean_log_p(),
+            "null_log_p": anyone.mean_log_p(),
+        }
+
+    def held_out(model: MoveSequenceModel) -> tuple[float, dict]:
+        """``(top-1, extra checkpoint fields)`` of the next-move objectives."""
+        if vectors is None:
+            return holdout_next_move(model), {}
+        personal = holdout_personal(model)
+        return personal.get("own_top1", float("nan")), {
+            "personal": personal,
+            "player_vectors": vectors.table.weight.detach().cpu().clone(),
+        }
+
+    def describe(personal: dict) -> str:
+        if not personal:
+            return ""
+        return (
+            f" (own z top1 {personal['own_top1']:.4f} log p {personal['own_log_p']:.4f};"
+            f" z_null top1 {personal['null_top1']:.4f} log p {personal['null_log_p']:.4f})"
+        )
+
     # ---- optimisation -------------------------------------------------------
     batch_size = cfg.dotted("train.batch_size", 128)
     proto_players = cfg.dotted("train.proto.players", 0)
@@ -626,8 +683,20 @@ def train_moveseq(cfg) -> Path:
         model.requires_grad_(False)
     if next_head is not None:
         parameters += list(next_head.parameters())
+    groups = [{"params": parameters}]
+    null_rate = cfg.dotted("train.null_rate", 0.1)
+    if vectors is not None:
+        vector_lr = cfg.dotted("train.vector_learning_rate", 2.5e-3)
+        groups.append({"params": list(vectors.parameters()), "lr": vector_lr, "weight_decay": 0.0})
+        log.info(
+            "player vectors: %d x %d at lr %g, z_null for %.0f%% of games",
+            vectors.table.num_embeddings,
+            vectors.table.embedding_dim,
+            vector_lr,
+            100 * null_rate,
+        )
     optimizer = torch.optim.AdamW(
-        parameters,
+        groups,
         lr=cfg.dotted("train.learning_rate", 5e-4),
         weight_decay=cfg.dotted("train.weight_decay", 0.01),
     )
@@ -716,7 +785,24 @@ def train_moveseq(cfg) -> Path:
                         [batch_features, gallery_features[picked][:, :length]]
                     )
             d4 = torch.randint(8, (len(batch_moves),), device=device) if use_d4 else None
-            if next_head is not None:
+            if vectors is not None:
+                who = torch.where(
+                    torch.rand(len(batch_target), device=device, generator=generator) < null_rate,
+                    vectors.null,
+                    batch_target,
+                )
+                with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
+                    logits, played, _ = own_move_logits(
+                        model,
+                        next_head,
+                        batch_moves,
+                        batch_black,
+                        batch_handicap,
+                        batch_features,
+                        vectors(who),
+                    )
+                loss = criterion(logits, played)
+            elif next_head is not None:
                 with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
                     logits, played = next_move_logits(
                         model, next_head, batch_moves, batch_black, batch_handicap, batch_features
@@ -737,7 +823,10 @@ def train_moveseq(cfg) -> Path:
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             if grad_clip:
-                nn.utils.clip_grad_norm_(parameters if freeze else model.parameters(), grad_clip)
+                clipped = parameters if freeze else list(model.parameters())
+                if vectors is not None:
+                    clipped = parameters + list(vectors.parameters())
+                nn.utils.clip_grad_norm_(clipped, grad_clip)
             optimizer.step()
             scheduler.step()
             if average is not None:
@@ -758,18 +847,27 @@ def train_moveseq(cfg) -> Path:
                 continue
             hours = (time.time() - run_started) / 3600
             if every_hours and hours >= next_check:
-                accuracies.append(holdout_next_move(model))
+                top1, fields = held_out(model)
+                accuracies.append(top1)
                 save_checkpoint(
                     checkpoint_dir / f"hour_{len(accuracies):02d}.pt",
                     model,
                     {
                         "epoch": epoch,
                         "step": step,
+                        "objective": objective,
                         "next_move_top1": accuracies[-1],
                         "next_head": next_head.state_dict(),
+                        **fields,
                     },
                 )
-                log.info("%.2fh step %d: held-out next-move top1 %.4f", hours, step, accuracies[-1])
+                log.info(
+                    "%.2fh step %d: held-out next-move top1 %.4f%s",
+                    hours,
+                    step,
+                    accuracies[-1],
+                    describe(fields.get("personal", {})),
+                )
                 next_check += every_hours
                 if min_gain is not None and len(accuracies) >= 2:
                     stop = accuracies[-1] - accuracies[-2] < min_gain
@@ -783,12 +881,14 @@ def train_moveseq(cfg) -> Path:
             if stop:
                 break
         if next_head is not None:
+            top1, fields = held_out(model)
             log.info(
-                "epoch %d done in %.0fs: loss %.3f, held-out next-move top1 %.4f",
+                "epoch %d done in %.0fs: loss %.3f, held-out next-move top1 %.4f%s",
                 epoch,
                 time.time() - started,
                 running,
-                holdout_next_move(model),
+                top1,
+                describe(fields.get("personal", {})),
             )
             if stop:
                 break
@@ -821,8 +921,14 @@ def train_moveseq(cfg) -> Path:
         extra_info["enrolled"] = enrolled.player_ids.tolist()
     if next_head is not None:
         extra_info["next_head"] = next_head.state_dict()
-        extra_info["next_move_top1"] = holdout_next_move(model)
-        log.info("held-out next-move top1 of the saved model %.4f", extra_info["next_move_top1"])
+        top1, fields = held_out(model)
+        extra_info["next_move_top1"] = top1
+        extra_info.update(fields)
+        log.info(
+            "held-out next-move top1 of the saved model %.4f%s",
+            top1,
+            describe(fields.get("personal", {})),
+        )
     save_checkpoint(out, final, extra_info)
     log.info("checkpoint written to %s", out)
     return out
