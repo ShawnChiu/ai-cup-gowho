@@ -44,6 +44,14 @@ head under ``next_head``. ``train.init_next_head`` starts that head from such a
 checkpoint, and ``train.freeze_encoder`` trains the head alone on a fixed
 encoder (kept in eval mode, so dropout is off): the way to give an existing
 pretrained encoder a head without changing what it computes.
+
+``train.next_move_weight`` (default 0, off) keeps the next-move loss during
+ArcFace training: every batch also runs the causal forward and adds that weight
+times the next-move cross-entropy (both players' moves, as in pretraining). Its
+head starts from ``train.init_next_head`` when given and is saved under
+``next_head``; every epoch also logs the held-out next-move top-1.
+``train.stop_after_epochs`` ends training after that many epochs while the
+learning-rate schedule still spans ``train.epochs`` (a proxy run of a longer one).
 """
 
 from __future__ import annotations
@@ -370,10 +378,33 @@ def train_moveseq(cfg) -> Path:
                 raise ValueError(f"{head_init} has no next_head; it predates saving it")
             next_head.load_state_dict(saved["next_head"])
             log.info("next-move head initialised from %s", head_init)
-    elif cfg.dotted("train.init_next_head", None) or cfg.dotted("train.freeze_encoder", False):
-        raise ValueError(
-            "train.init_next_head and train.freeze_encoder need train.objective=nextmove"
+    move_weight = float(cfg.dotted("train.next_move_weight", 0.0) or 0.0)
+    if move_weight < 0:
+        raise ValueError(f"train.next_move_weight must be >= 0, got {move_weight}")
+    if move_weight and next_head is not None:
+        raise ValueError("train.next_move_weight is for train.objective=arcface")
+    aux_head = None
+    if move_weight:
+        dim = model.kwargs["dim"]
+        aux_head = nn.Sequential(nn.LayerNorm(dim), nn.Linear(dim, N_POINTS)).to(device)
+        head_init = cfg.dotted("train.init_next_head", None)
+        if head_init is not None:
+            saved = torch.load(
+                cfg.get_path("train.init_next_head"), map_location="cpu", weights_only=False
+            )
+            if "next_head" not in saved:
+                raise ValueError(f"{head_init} has no next_head; it predates saving it")
+            aux_head.load_state_dict(saved["next_head"])
+        log.info(
+            "keeping the next-move loss at weight %g (head %s)", move_weight, head_init or "fresh"
         )
+    if next_head is None and cfg.dotted("train.freeze_encoder", False):
+        raise ValueError("train.freeze_encoder needs train.objective=nextmove")
+    if next_head is None and aux_head is None and cfg.dotted("train.init_next_head", None):
+        raise ValueError(
+            "train.init_next_head needs train.objective=nextmove or train.next_move_weight > 0"
+        )
+    move_head = next_head if next_head is not None else aux_head
     freeze = next_head is not None and cfg.dotted("train.freeze_encoder", False)
     init = cfg.dotted("train.init_checkpoint", None)
     if init is not None:
@@ -405,6 +436,8 @@ def train_moveseq(cfg) -> Path:
             raise ValueError("train.enroll needs train.init_checkpoint to start from")
         if next_head is not None:
             raise ValueError("train.enroll works with train.objective=arcface only")
+        if aux_head is not None:
+            raise ValueError("train.enroll does not keep the next-move loss")
         add_enrolled_classes(model, enrolled, **embed_kwargs)
         log.info(
             "enrolled %d candidates (%d gallery games) of %s as classes %d..%d",
@@ -551,7 +584,7 @@ def train_moveseq(cfg) -> Path:
                 with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
                     logits, played = next_move_logits(
                         model,
-                        next_head,
+                        move_head,
                         chunk[:, :length],
                         torch.from_numpy(is_black[val_rows][part]).to(device),
                         torch.from_numpy(is_handicap[val_rows][part]).to(device),
@@ -589,6 +622,9 @@ def train_moveseq(cfg) -> Path:
             arcface_weight,
         )
     epochs = cfg.dotted("train.epochs", 12)
+    stop_after = cfg.dotted("train.stop_after_epochs", None)
+    if stop_after is not None and not (isinstance(stop_after, int) and 0 < stop_after <= epochs):
+        raise ValueError(f"train.stop_after_epochs must be 1..{epochs}, got {stop_after!r}")
     steps_per_epoch = n_train // batch_size
     if enrolled is not None:
         if sampler is not None:
@@ -624,8 +660,8 @@ def train_moveseq(cfg) -> Path:
     parameters = [] if freeze else list(model.parameters())
     if freeze:
         model.requires_grad_(False)
-    if next_head is not None:
-        parameters += list(next_head.parameters())
+    if move_head is not None:
+        parameters += list(move_head.parameters())
     optimizer = torch.optim.AdamW(
         parameters,
         lr=cfg.dotted("train.learning_rate", 5e-4),
@@ -683,7 +719,7 @@ def train_moveseq(cfg) -> Path:
         model.train(not freeze)
         order = torch.randperm(n_train, device=device, generator=generator)
         started = time.time()
-        running = 0.0
+        running = running_move = 0.0
         for i in range(steps_per_epoch):
             if enrolled is not None:
                 index = torch.randint(
@@ -730,6 +766,20 @@ def train_moveseq(cfg) -> Path:
                 loss = arcface_weight * criterion(
                     model.logits(embeddings, batch_target), batch_target
                 )
+                if aux_head is not None:
+                    with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
+                        logits, played = next_move_logits(
+                            model,
+                            aux_head,
+                            batch_moves,
+                            batch_black,
+                            batch_handicap,
+                            batch_features,
+                        )
+                    move_loss = criterion(logits, played)
+                    loss = loss + move_weight * move_loss
+                    value = move_loss.item()
+                    running_move = value if i == 0 else 0.98 * running_move + 0.02 * value
             if sampler is not None and proto_weight:
                 loss = loss + proto_weight * prototype_loss(
                     embeddings, proto_games, proto_temperature
@@ -737,7 +787,8 @@ def train_moveseq(cfg) -> Path:
             optimizer.zero_grad(set_to_none=True)
             loss.backward()
             if grad_clip:
-                nn.utils.clip_grad_norm_(parameters if freeze else model.parameters(), grad_clip)
+                clipped = parameters if freeze or aux_head is not None else model.parameters()
+                nn.utils.clip_grad_norm_(clipped, grad_clip)
             optimizer.step()
             scheduler.step()
             if average is not None:
@@ -746,11 +797,12 @@ def train_moveseq(cfg) -> Path:
             running = loss.item() if i == 0 else 0.98 * running + 0.02 * loss.item()
             if log_every and step % log_every == 0:
                 log.info(
-                    "epoch %d step %d/%d loss %.3f lr %.2e %.1f it/s",
+                    "epoch %d step %d/%d loss %.3f%s lr %.2e %.1f it/s",
                     epoch,
                     i + 1,
                     steps_per_epoch,
                     running,
+                    "" if aux_head is None else f" (next-move {running_move:.3f})",
                     scheduler.get_last_lr()[0],
                     (i + 1) / (time.time() - started),
                 )
@@ -795,6 +847,9 @@ def train_moveseq(cfg) -> Path:
             continue
         scored = model if average is None else average.model
         line = f"epoch {epoch} done in {time.time() - started:.0f}s: loss {running:.3f}"
+        if aux_head is not None:
+            line += f" (next-move {running_move:.3f})"
+            line += f", held-out next-move top1 {holdout_next_move(scored):.4f}"
         line += f", holdout top1 {holdout_top1(scored):.4f}"
         if enrolled is not None:
             line += f", gallery top1 {gallery_top1(scored):.4f}"
@@ -807,13 +862,16 @@ def train_moveseq(cfg) -> Path:
             )
             line += f", eval score {result.score:.4f} top1 {result.top1:.4f} ({by_size})"
         log.info(line)
+        if stop_after is not None and epoch >= stop_after:
+            log.info("train.stop_after_epochs=%d reached: stopping", stop_after)
+            break
         if checkpoint_every and epoch % checkpoint_every == 0 and epoch != epochs:
             save_checkpoint(checkpoint_dir / f"epoch_{epoch:03d}.pt", scored, {"epoch": epoch})
 
     out = cfg.get_path("train.checkpoint", "runs/moveseq/final.pt")
     final = model if average is None else average.model
     extra_info = {
-        "epoch": epoch if next_head is not None else epochs,
+        "epoch": epoch,
         "objective": objective,
         "config": dict(cfg),
     }
@@ -823,6 +881,9 @@ def train_moveseq(cfg) -> Path:
         extra_info["next_head"] = next_head.state_dict()
         extra_info["next_move_top1"] = holdout_next_move(model)
         log.info("held-out next-move top1 of the saved model %.4f", extra_info["next_move_top1"])
+    if aux_head is not None:
+        extra_info["next_head"] = aux_head.state_dict()
+        extra_info["next_move_weight"] = move_weight
     save_checkpoint(out, final, extra_info)
     log.info("checkpoint written to %s", out)
     return out

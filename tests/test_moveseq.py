@@ -717,7 +717,11 @@ def test_frozen_encoder_trains_only_the_saved_next_move_head(cfg, tmp_path):
 
 def test_next_head_options_need_next_move_objective(cfg):
     cfg["train"]["freeze_encoder"] = True
-    with pytest.raises(ValueError, match="need train.objective=nextmove"):
+    with pytest.raises(ValueError, match="needs train.objective=nextmove"):
+        train_moveseq(cfg)
+    cfg["train"]["freeze_encoder"] = False
+    cfg["train"]["init_next_head"] = "unused.pt"
+    with pytest.raises(ValueError, match="next_move_weight > 0"):
         train_moveseq(cfg)
 
 
@@ -748,4 +752,81 @@ def test_next_move_pretraining_rejects_d4(cfg):
         train_moveseq(cfg)
     cfg["train"]["objective"] = "both"
     with pytest.raises(ValueError, match="arcface or nextmove"):
+        train_moveseq(cfg)
+
+
+def _pretrained(cfg, tmp_path):
+    cfg["train"].update(
+        {"objective": "nextmove", "d4": False, "checkpoint": str(tmp_path / "pre" / "final.pt")}
+    )
+    pre = train_moveseq(cfg)
+    cfg["train"].update(
+        {"objective": "arcface", "init_checkpoint": str(pre), "epochs": 1, "lr_schedule": "none"}
+    )
+    return pre
+
+
+def test_next_move_weight_zero_is_plain_arcface(cfg, tmp_path):
+    _pretrained(cfg, tmp_path)
+    cfg["train"]["checkpoint"] = str(tmp_path / "plain" / "final.pt")
+    plain = torch.load(train_moveseq(cfg), weights_only=False)
+    cfg["train"].update({"next_move_weight": 0, "checkpoint": str(tmp_path / "zero" / "final.pt")})
+    zero = torch.load(train_moveseq(cfg), weights_only=False)
+    assert "next_head" not in zero
+    for key, value in plain["state"].items():
+        torch.testing.assert_close(zero["state"][key], value)
+
+
+def test_next_move_weight_keeps_the_saved_head_and_changes_the_encoder(cfg, tmp_path):
+    pre = _pretrained(cfg, tmp_path)
+    saved = torch.load(pre, weights_only=False)
+    cfg["train"].update(
+        {
+            "next_move_weight": 1.0,
+            "init_next_head": str(pre),
+            "learning_rate": 0.0,
+            "checkpoint": str(tmp_path / "frozen" / "final.pt"),
+        }
+    )
+    still = torch.load(train_moveseq(cfg), weights_only=False)
+    assert still["next_move_weight"] == 1.0
+    for key, value in saved["next_head"].items():
+        torch.testing.assert_close(still["next_head"][key], value)
+    cfg["train"].update({"learning_rate": 0.01, "checkpoint": str(tmp_path / "multi" / "final.pt")})
+    multi = torch.load(train_moveseq(cfg), weights_only=False)
+    assert not torch.equal(multi["next_head"]["1.weight"], saved["next_head"]["1.weight"])
+    cfg["train"].update({"next_move_weight": 0, "init_next_head": None})
+    cfg["train"]["checkpoint"] = str(tmp_path / "arc" / "final.pt")
+    arc = torch.load(train_moveseq(cfg), weights_only=False)
+    changed = [k for k in arc["state"] if not torch.equal(arc["state"][k], multi["state"][k])]
+    assert any(not k.startswith("identity_head.") for k in changed), changed
+
+
+def test_next_move_weight_rejects_other_objectives(cfg, tmp_path):
+    first = train_moveseq(cfg)
+    cfg["train"].update({"objective": "nextmove", "d4": False, "next_move_weight": 1.0})
+    with pytest.raises(ValueError, match="next_move_weight is for train.objective=arcface"):
+        train_moveseq(cfg)
+    cfg["train"].update(
+        {
+            "objective": "arcface",
+            "init_checkpoint": str(first),
+            "enroll": str(_pool(tmp_path / "candidates.csv")),
+            "steps": 2,
+        }
+    )
+    with pytest.raises(ValueError, match="does not keep the next-move loss"):
+        train_moveseq(cfg)
+    cfg["train"].update({"enroll": None, "steps": None, "next_move_weight": -1.0})
+    with pytest.raises(ValueError, match="must be >= 0"):
+        train_moveseq(cfg)
+
+
+def test_stop_after_epochs_keeps_the_long_schedule(cfg, tmp_path):
+    cfg["train"].update({"epochs": 3, "stop_after_epochs": 1, "checkpoint_every_epochs": 1})
+    saved = torch.load(train_moveseq(cfg), weights_only=False)
+    assert saved["epoch"] == 1
+    assert not (tmp_path / "ckpt" / "epoch_001.pt").exists()
+    cfg["train"]["stop_after_epochs"] = 4
+    with pytest.raises(ValueError, match="stop_after_epochs must be 1..3"):
         train_moveseq(cfg)

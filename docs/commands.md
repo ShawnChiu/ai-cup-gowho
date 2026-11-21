@@ -149,6 +149,8 @@ python -m gowho.cli moveseq-train --config configs/moveseq.yaml --set run.name=<
 | `train.feature_cache` | — | 真實盤面特徵的快取檔路徑（檔名會加上特徵版本） |
 | `train.max_handicap` | — | 設成 `1` 排除 HD ≥ 2 的讓子棋 |
 | `train.enroll` | — | 候選池 CSV（格式同評分集的 `candidates.csv`）：從 `train.init_checkpoint` 開始，把每位候選人加成一個 ArcFace 類別，微調 `train.steps` 步。微調過的模型只能回答同一個候選池 |
+| `train.next_move_weight` | `0` | ArcFace 訓練時同時保留下一手預測 loss：每批多跑一次因果前向，總 loss 加上這個權重 × 下一手 cross-entropy（雙方的手都算）；頭從 `train.init_next_head` 的 `next_head` 開始（沒給就隨機），存在 checkpoint 的 `next_head`，每個 epoch 另印 held-out 下一手 top-1。`0` 為關閉；不能配 `train.enroll` |
+| `train.stop_after_epochs` | — | 跑完這麼多 epoch 就停並存檔，學習率曲線仍照 `train.epochs` 排（長訓練的 proxy） |
 
 ## 外部棋譜（OGS）
 
