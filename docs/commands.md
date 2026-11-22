@@ -203,6 +203,7 @@ python -m gowho.cli ensemble-submit --config configs/ensemble.yaml --set ensembl
 - 換成員用 `--set`，含 `{set}` 的路徑要加引號（否則 YAML 當成 dict），例如 `--set "ensemble.seq_files=['runs/seq_proto/emb/seq/seq_e_{set}.npz', runs/moveseq_s1/scores_v2big.npz]"`
 - 序列模型在正式題（`pub2`、`priv2`）與模擬集的 embedding：`python scripts/moveseq_embed.py --checkpoint runs/<run>/final.pt --name <run> --sets local pub2 priv2 --out runs/b7_seq/emb`（embed 設定與 `moveseq-eval` 相同）
 - 重排器分數：`ensemble.rerank.file`（`rerank-score` 存的分數檔，前 K 名以外是 NaN）、`ensemble.rerank.weight`（a）；有限值做全矩陣 z-score，缺的補該題最小 z，加權後縮回原本的標準差
+- 重排器分池微調（`rerank-train`）：`train.init_checkpoint`（從既有重排器開始）＋`train.enroll`（一池的 `candidates.csv`）；每步以 `train.enroll_fraction`（預設 0.5）的機率抽池 episode（anchor 從池裡抽、其他人取池內原型 cos 最近的鄰居、每人 `train.enroll_query_sizes`（預設 [1, 2]）盤當題目、其餘當 gallery），否則抽 train 玩家 episode。`train.enroll_holdout`（預設 0.1）的池內候選人不進訓練，`train.enroll_eval_episodes`（32）個只由他們組成的 episode，每 `train.enroll_eval_every`（100）步在 log 記一次「pool held-out loss」。只用候選檔，不用題目
 - 兩格 Sinkhorn：`ensemble.sinkhorn_second_slot`（λ）設了之後，每位候選人可以再接一題，第二格 logit 扣 λ（以 分數/溫度 為單位）；不設就是一格
 - `ensemble.save_scores`：混合後、重排前的分數存到這個路徑（含 `{set}`），給 `rerank-score` 當 `eval.base_scores`
 - 前 5 名 LR 重排：`ensemble.local_rerank.weight`（a，`0` 為關閉）、`c`（logistic regression 的 C，預設 0.03）、`embeddings`（`moveseq-eval` 的 `eval.embeddings_path` 檔，可列多個、各自 L2 後並排）。Sinkhorn 之後，每題用前 5 名的 gallery 逐盤訓 5 類 LR，前 5 名內依 z(分數) + a·z(LR 對數機率和) 重排，人選不變；只在 `ensemble-submit` 生效，提交檔要剛好 5 欄
