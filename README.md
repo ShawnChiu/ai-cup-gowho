@@ -14,8 +14,8 @@ Public 分數是兩份考卷的平均。
 
 - **盤面 CNN** 與**序列模型**把每盤棋轉成棋風向量，用 ArcFace 在訓練玩家上學；候選人沒出現在訓練資料也能比對。
 - 序列模型另外用 OGS 外部棋譜加入約 3 萬位訓練玩家。
-- 候選人黑白各一個代表向量，題目逐盤比對同色代表；多個模型的分數融合後，前 20 名用重排器調整，以 Sinkhorn 指派，最後前 5 名再用只看這 5 人的小分類器調整順序。
-- 目前最佳只用兩個序列模型，在本地模擬集（v2 big，40 組一人一題）val 0.8487、test 0.8344，組成見 [results.md](docs/results.md)。
+- 候選人黑白各一個代表向量，題目逐盤比對同色代表；多個模型的分數融合後，前 20 名用重排器調整，再加上由對手段位推出的段位先驗，以 Sinkhorn 指派，最後前 5 名再用只看這 5 人的小分類器調整順序。
+- 目前最佳只用兩個序列模型，在本地模擬集（v2 big，40 組一人一題）val 0.8549、test 0.8428，組成見 [results.md](docs/results.md)。
 
 實驗紀錄在 GitHub issue（label「研究紀錄」）與 PR，不寫在 repo 文件裡。
 
@@ -120,6 +120,7 @@ src/gowho/
   matching.py      CSLS、段位先驗、Sinkhorn、分數融合
   scoring.py       同色原型、hubness 等打分規則
   ensemble.py      多模型分數融合、重排、兩格 Sinkhorn
+  rankprior.py     對手錨定段位先驗：配對核、對手段位、段位後驗
   external.py      外部棋譜（OGS）轉成 store
   submission.py    輸出提交檔
   baselines/       n-gram

@@ -85,11 +85,13 @@
 3. 題目每一盤和「同色」的代表向量算 cosine，再對題目的幾盤取平均
 4. 扣掉 0.5 × 該候選人的 hubness（他和其他人棋譜的平均相似度）
 5. CNN 與序列模型的分數矩陣標準化後加權相加（目前最佳只用序列模型），前 20 名再用重排器調整
-6. 兩格 Sinkhorn 指派：每位候選人優先只接一題，第二題要扣分
-7. 取前 5 名；可選擇再用這 5 人的逐盤 embedding 訓一個 5 類 logistic regression，只在前 5 名內調整順序
+6. 加段位先驗：序列模型的身分頭認出每盤對手是哪位訓練玩家，由對手的段位和配對規律
+   （互先段位相同、讓先黑棋低一段）推本人段位；候選人與題目的段位越吻合，分數加越多
+7. 兩格 Sinkhorn 指派：每位候選人優先只接一題，第二題要扣分
+8. 取前 5 名；可選擇再用這 5 人的逐盤 embedding 訓一個 5 類 logistic regression，只在前 5 名內調整順序
 ```
 
-融合在 [ensemble.py](../src/gowho/ensemble.py)，用 `ensemble-eval`／`ensemble-submit`（[commands.md](commands.md#ensemble-與提交檔純-cpu)）；目前的權重與參數見 [results.md](results.md)。原測試集的提交檔用 [predict_official.py](../scripts/predict_official.py)。
+融合在 [ensemble.py](../src/gowho/ensemble.py)，段位先驗在 [rankprior.py](../src/gowho/rankprior.py)，用 `ensemble-eval`／`ensemble-submit`（[commands.md](commands.md#ensemble-與提交檔純-cpu)）；目前的權重與參數見 [results.md](results.md)。原測試集的提交檔用 [predict_official.py](../scripts/predict_official.py)。
 
 ## 序列模型
 
