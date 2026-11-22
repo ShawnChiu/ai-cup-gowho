@@ -121,16 +121,37 @@ class EvalGames:
         self, model: MoveSequenceModel, *, embed: dict | None = None, **backend
     ) -> np.ndarray:
         """Score matrix; ``embed`` goes to ``embed_games``, the rest to the backend."""
-        embed = embed or {}
+        return self.scores_of(*self.embed(model, **(embed or {})), **backend)
+
+    def embed(self, model: MoveSequenceModel, **kwargs) -> tuple[np.ndarray, np.ndarray]:
+        """Per-game embeddings of the gallery and the question games."""
+        return self.gallery.embed(model, **kwargs), self.queries.embed(model, **kwargs)
+
+    def scores_of(self, gallery: np.ndarray, queries: np.ndarray, **backend) -> np.ndarray:
+        """Score matrix from embeddings returned by :meth:`embed`."""
         return prototype_scores(
-            self.gallery.embed(model, **embed),
+            gallery,
             self.gallery_owner,
             self.gallery.black,
-            self.queries.embed(model, **embed),
+            queries,
             self.query_question,
             self.queries.black,
             len(self.candidate_ids),
             **backend,
+        )
+
+    def save_embeddings(self, path, gallery: np.ndarray, queries: np.ndarray) -> None:
+        """Save per-game embeddings with the layout ``ensemble.local_rerank`` reads."""
+        np.savez(
+            path,
+            fwd_gal=gallery,
+            fwd_q=queries,
+            gal_owner=self.gallery_owner,
+            gal_black=self.gallery.black,
+            q_question=self.query_question,
+            q_black=self.queries.black,
+            qids=self.question_ids.astype(str),
+            cids=self.candidate_ids.astype(str),
         )
 
     def result(self, scores: np.ndarray) -> EvalResult:
