@@ -28,6 +28,7 @@ Public 分數是兩份考卷的平均。
 | [model_overview.md](docs/model_overview.md) | 模型架構、訓練、推論 |
 | [results.md](docs/results.md) | 目前最佳組合與評分方式 |
 | [commands.md](docs/commands.md) | 所有指令與設定，含重現目前最佳 |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | 開發約定、PR 流程、文件同步規則 |
 
 ## 快速開始
 
@@ -119,7 +120,7 @@ src/gowho/
   matching.py      CSLS、段位先驗、Sinkhorn、分數融合
   scoring.py       同色原型、hubness 等打分規則
   ensemble.py      多模型分數融合、重排、兩格 Sinkhorn
-  external.py      外部棋譜（OGS、野狐）轉成 store
+  external.py      外部棋譜（OGS）轉成 store
   submission.py    輸出提交檔
   baselines/       n-gram
   models/          CNN + Transformer、訓練、推論
@@ -137,24 +138,6 @@ tests/
   reference_board.py   獨立的 naive 圍棋實作，交叉驗證 board.py
 ```
 
-## 開發約定
+## 參與開發
 
-工程約定
-
-- 所有工作邏輯放在 `python -m gowho.cli <cmd> --config <yaml>`，Makefile 只是 Linux 端的薄包裝
-- 路徑一律 `pathlib`，進入點一律 `if __name__ == "__main__"` 保護（Windows 用 spawn）
-- 設定用 YAML，臨時調整用 `--set key.path=value`，不要改 config 檔來跑實驗
-- pre-commit 含 nbstripout，notebook 不會產生無法 review 的 diff
-- `data/`、`runs/`、checkpoint 都不進 git
-
-排版約定
-
-- 遵守[盤古之白](https://github.com/vinta/pangu.js)的規則：中日韓文字與英文字母、數字、符號之間加一個半形空格。
-- 中文句子裡的標點一律用全形，例如 `，。：（）`。程式碼、指令、路徑，以及 commit 的 `type(scope): ` 前綴這類語法本身的部分維持半形。
-
-協作約定
-
-- Commit 訊息遵守 [Conventional Commits](https://www.conventionalcommits.org/zh-hant/v1.0.0/)，內容用精簡的中文，例如 `feat(scripts): 新增 fusion_sweep 一次掃融合權重`。
-- 分支依用途命名為 `feat/...`、`fix/...`、`docs/...`、`refactor/...` 等，前綴與 commit type 一致。
-- 發 PR 時請在 Reviewers 指定對應的隊友。
-- 每個 PR 都要用中文寫清楚描述，不要留空。
+開發約定、PR 流程，以及改程式時要同步更新哪些文件，見 [CONTRIBUTING.md](CONTRIBUTING.md)。
