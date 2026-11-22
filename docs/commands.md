@@ -231,6 +231,12 @@ python -m gowho.cli ensemble-submit --config configs/ensemble.yaml --set ensembl
 - 段位先驗：`ensemble.rank_prior.model`（`rank-prior` 的輸出）、`embeddings`（`moveseq-eval` 加 `eval.opponent_embeddings=true` 存的檔，含 `{set}`）、`weight`（w，以分數矩陣的標準差為單位，`0` 為關閉）、`alpha`（各盤段位似然相乘前的次方，預設 0.5）。每盤對手的段位分布經配對核推成本人段位的似然，候選人的 gallery 與每題的題目盤各自相乘成段位後驗，在重排器之後、Sinkhorn 之前加上 w·sd·(log Σ P題·P候選 − log Σ P題·π)，π 是池內候選人後驗的平均
 - `configs/ensemble_b126.yaml` 是目前最佳，步驟見下一節
 
+## 重排器（rerank）設定鍵
+
+- `rerank-train`／`rerank-score` 的基本用法見下方「重現目前最佳」第 3 步；設定在 `configs/rerank.yaml`。
+- `rerank.stem`：設成一組 MoveSequenceModel 設定（如 `--set rerank.stem.dim=128 --set rerank.stem.layers=4 --set rerank.stem.heads=4 --set rerank.stem.ffn=512`）時，重排器的逐手 token 改由一個從零訓練的小序列模型產生、和重排器一起訓練（不設＝原本用凍結的 `rerank.encoder`，結果逐位不變）。`rerank.encoder` 仍要給：用來找 episode 鄰居，exact features 版本和 max_moves 也跟它。stem 存在重排器 checkpoint 裡，`rerank-score` 會自動用它。
+- `train.extra_store`：再加一個 store（例如 `data/processed/ogs`）的玩家進 episode；`train.extra_players`（`all` 或人數，用 `train.extra_seed` 抽）、`train.extra_max_games_per_player`（每人最多幾盤）、`train.extra_feature_cache`（這個 store 的 exact features 快取）。`train.max_handicap` 兩個 store 都套用。
+
 ## 重現目前最佳
 
 [results.md](results.md#目前最佳2026-11-22) 的組合。官方考卷放在 `data/interim/official2/{pub2,priv2}/`（格式同評分集）。下面的 `<tag>` 是 `pub2`、`priv2`。
