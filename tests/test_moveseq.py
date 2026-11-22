@@ -9,7 +9,7 @@ nn = torch.nn
 
 from gowho.board import legal_moves, liberty_map, replay  # noqa: E402
 from gowho.data import RANKS, GameStore  # noqa: E402
-from gowho.moveseq.evaluation import GameBatch, prototype_scores  # noqa: E402
+from gowho.moveseq.evaluation import EvalGames, GameBatch, prototype_scores  # noqa: E402
 from gowho.moveseq.features import WINDOW, move_features, store_features  # noqa: E402
 from gowho.moveseq.inference import (  # noqa: E402
     embed_games,
@@ -211,6 +211,32 @@ def test_game_batch_reads_colour_and_handicap():
     assert batch.black.tolist() == [False, True]
     assert batch.handicap.tolist() == [True, False]
     assert batch.features.shape == (2, 48, 2)
+
+
+def test_eval_games_embeddings_reproduce_scores_and_save_layout(tmp_path):
+    sgfs = [moves_to_sgf(_spread_game(g)) for g in range(5)]
+    batch = lambda rows, colours: GameBatch.from_sgfs(  # noqa: E731
+        [sgfs[r] for r in rows], colours, exact_features=1, max_moves=48
+    )
+    games = EvalGames(
+        candidate_ids=np.array(["a", "b"]),
+        question_ids=np.array(["q0", "q1"]),
+        truth=np.array(["a", "b"]),
+        query_sizes=np.array([1, 2]),
+        gallery=batch([0, 1, 2, 3], ["B", "W", "B", "W"]),
+        gallery_owner=np.array([0, 0, 1, 1]),
+        queries=batch([4, 1, 2], ["B", "W", "B"]),
+        query_question=np.array([0, 1, 1]),
+    )
+    model = MoveSequenceModel(3, exact_features=1, **SMALL).eval()
+    gallery, queries = games.embed(model, batch_size=2)
+    np.testing.assert_allclose(games.scores_of(gallery, queries), games.scores(model))
+    games.save_embeddings(tmp_path / "emb.npz", gallery, queries)
+    saved = np.load(tmp_path / "emb.npz")
+    np.testing.assert_array_equal(saved["fwd_gal"], gallery)
+    assert saved["gal_black"].tolist() == [True, False, True, False]
+    assert saved["q_question"].tolist() == [0, 1, 1]
+    assert saved["cids"].tolist() == ["a", "b"]
 
 
 @pytest.fixture

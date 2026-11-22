@@ -347,15 +347,18 @@ def cmd_moveseq_eval(cfg) -> None:
         cfg.get_path("train.checkpoint"), resolve_device(cfg.dotted("eval.device", "auto"))
     )
     games = EvalGames.load(paths, model.exact_features, model.max_moves)
-    scores = games.scores(
+    gallery, queries = games.embed(
         model,
-        embed={
-            "batch_size": cfg.dotted("eval.embedding_batch_size", 256),
-            "d4_tta": cfg.dotted("eval.d4_tta", False),
-        },
-        **backend_kwargs(cfg),
+        batch_size=cfg.dotted("eval.embedding_batch_size", 256),
+        d4_tta=cfg.dotted("eval.d4_tta", False),
     )
+    scores = games.scores_of(gallery, queries, **backend_kwargs(cfg))
     log.info("move-sequence evaluation [%s split]\n%s", split, games.result(scores))
+    if cfg.dotted("eval.embeddings_path", None) is not None:
+        out = cfg.get_path("eval.embeddings_path")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        games.save_embeddings(out, gallery, queries)
+        log.info("per-game embeddings written to %s", out)
     if cfg.dotted("eval.scores_path", None) is not None:
         out = cfg.get_path("eval.scores_path")
         out.parent.mkdir(parents=True, exist_ok=True)
