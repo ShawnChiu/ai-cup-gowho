@@ -231,3 +231,49 @@ def test_ensemble_submit_mixes_reranker_and_two_slot_sinkhorn(tmp_path):
     assert main(["ensemble-submit", "--config", str(cfg)]) == 0
     out = pd.read_csv(tmp_path / "out.csv")
     assert out["top_1"].iloc[0] == "p5"
+
+
+def test_ensemble_submit_local_rerank_reorders_inside_the_top5(tmp_path):
+    emb, truth = _embedding(np.random.default_rng(9), n_cand=8, per_cand=6)
+    np.savez(tmp_path / "cnn_pub.npz", **emb)
+    n_q = len(emb["qids"])
+    np.savez(  # questions in reverse order: the scores must be realigned by id
+        tmp_path / "games_pub.npz",
+        fwd_gal=emb["G"],
+        fwd_q=emb["Q"],
+        gal_owner=emb["owner"],
+        gal_black=emb["gblack"],
+        q_question=n_q - 1 - emb["qidx"],
+        q_black=emb["qblack"],
+        qids=emb["qids"][::-1],
+        cids=emb["cids"],
+    )
+    base = pd.DataFrame(
+        {"question_id": list(emb["qids"])} | {f"top_{i}": [f"x{i}"] * 5 for i in range(1, 6)}
+    )
+    base.to_csv(tmp_path / "base.csv", index=False)
+
+    def run(weight: float) -> pd.DataFrame:
+        cfg = tmp_path / "ens.yaml"
+        cfg.write_text(
+            "ensemble:\n"
+            "  backend: {hubness_k: 5}\n"
+            f"  cnn_groups: [{{weight: 1, files: ['{(tmp_path / 'cnn_{set}.npz').as_posix()}']}}]\n"
+            f"  save_scores: '{(tmp_path / 'mix_{set}.npz').as_posix()}'\n"
+            "  sinkhorn_temperature: 0.05\n"
+            f"  local_rerank: {{weight: {weight}, c: 1.0, embeddings: "
+            f"['{(tmp_path / 'games_{set}.npz').as_posix()}']}}\n"
+            "  submit:\n"
+            "    sets: [pub]\n"
+            f"    base: '{(tmp_path / 'base.csv').as_posix()}'\n"
+            f"    out: '{(tmp_path / 'out.csv').as_posix()}'\n",
+            encoding="utf-8",
+        )
+        assert main(["ensemble-submit", "--config", str(cfg)]) == 0
+        return pd.read_csv(tmp_path / "out.csv").set_index("question_id")
+
+    plain, reranked = run(0.0), run(2.0)
+    assert (tmp_path / "mix_pub.npz").exists()
+    for q in emb["qids"]:
+        assert sorted(plain.loc[q]) == sorted(reranked.loc[q])
+    assert reranked["top_1"].loc[list(emb["qids"])].tolist() == list(emb["cids"][truth])

@@ -606,6 +606,11 @@ def _ensemble_scores(cfg, tag: str, eval_only: bool):
     cnn = [(float(g["weight"]), [load(f) for f in g["files"]]) for g in groups]
     seq = [load(f) for f in cfg.dotted("ensemble.seq_files", [])]
     scores = combine(cnn, seq, float(cfg.dotted("ensemble.seq_weight", 0.0)))
+    save = cfg.dotted("ensemble.save_scores", None)
+    if save:  # the mix before reranking: what rerank-score takes as eval.base_scores
+        out = resolve(save.format(set=tag))
+        out.parent.mkdir(parents=True, exist_ok=True)
+        np.savez(out, scores=scores, question_ids=qids, candidate_ids=cids)
     rerank = cfg.dotted("ensemble.rerank.file", None)
     if rerank and float(cfg.dotted("ensemble.rerank.weight", 0.0)):
         scores = mix_rerank(scores, load(rerank), float(cfg.dotted("ensemble.rerank.weight")))
@@ -650,6 +655,41 @@ def cmd_ensemble_eval(cfg) -> None:
     )
 
 
+def _local_rerank(cfg, tag: str, scores: np.ndarray, qids: np.ndarray, cids: np.ndarray):
+    """:func:`top5_local_rerank` with the per-game embeddings of ``ensemble.local_rerank``.
+
+    Scores are put in the embedding files' question/candidate order, which is
+    returned with the new top-5 order.
+    """
+    from .ensemble import local_features, top5_local_rerank
+
+    files = [
+        dict(np.load(resolve(f.format(set=tag))))
+        for f in cfg.dotted("ensemble.local_rerank.embeddings")
+    ]
+    first = files[0]
+    for f in files[1:]:
+        for key in ("qids", "cids", "gal_owner", "gal_black", "q_question", "q_black"):
+            if not np.array_equal(f[key], first[key]):
+                raise SystemExit(f"ensemble.local_rerank: embedding files differ in {key}")
+    e_qids, e_cids = first["qids"].astype(str), first["cids"].astype(str)
+    if set(e_qids) != set(qids) or set(e_cids) != set(cids):
+        raise SystemExit(f"{tag}: embedding files cover other questions or candidates")
+    q_pos = {q: i for i, q in enumerate(qids)}
+    c_pos = {c: i for i, c in enumerate(cids)}
+    scores = scores[np.ix_([q_pos[q] for q in e_qids], [c_pos[c] for c in e_cids])]
+    order = top5_local_rerank(
+        scores,
+        local_features([f["fwd_gal"] for f in files], first["gal_black"]),
+        first["gal_owner"],
+        local_features([f["fwd_q"] for f in files], first["q_black"]),
+        first["q_question"],
+        weight=float(cfg.dotted("ensemble.local_rerank.weight")),
+        c=float(cfg.dotted("ensemble.local_rerank.c", 0.03)),
+    )
+    return scores, e_qids, e_cids, order
+
+
 def cmd_ensemble_submit(cfg) -> None:
     """Rank the configured mix on official question sets and write a submission CSV.
 
@@ -666,7 +706,13 @@ def cmd_ensemble_submit(cfg) -> None:
         scores, qids, cids, _ = _ensemble_scores(cfg, tag, False)
         if temperature:
             scores = sinkhorn_two_slot(scores, temperature, _second_slot_penalty(cfg))
-        top = cids[np.argsort(-scores, axis=1)[:, : len(columns)]]
+        if float(cfg.dotted("ensemble.local_rerank.weight", 0.0)):
+            scores, qids, cids, order = _local_rerank(cfg, tag, scores, qids, cids)
+            if len(columns) != 5:
+                raise SystemExit("ensemble.local_rerank needs a 5-column submission")
+            top = cids[order]
+        else:
+            top = cids[np.argsort(-scores, axis=1)[:, : len(columns)]]
         changed = int((top[:, 0] != sub.loc[qids, columns[0]].to_numpy()).sum())
         log.info("%s: %d questions, top-1 changed vs base on %d", tag, len(qids), changed)
         sub.loc[qids, columns] = top
