@@ -238,3 +238,64 @@ def test_select_rows_filters_handicap_and_caps_games():
         and set(capped[1]) <= {3, 4, 5}
         and capped[1].tolist() == sorted(capped[1])
     )
+
+
+def test_stem_and_extra_store_train_then_score(cfg, tmp_path):
+    from gowho.rerank.training import load_stem
+
+    # A second store: four players of 16 games, numbered like the first.
+    extra = tmp_path / "extra"
+    extra.mkdir()
+    n = 4 * GAMES_PER_PLAYER
+    np.concatenate([_game(100 + g) for g in range(n)]).tofile(extra / "moves.u16")
+    (np.arange(n + 1, dtype=np.int64) * N_MOVES).tofile(extra / "offsets.i64")
+    owner = np.arange(n) // GAMES_PER_PLAYER
+    pd.DataFrame(
+        {
+            "player_id": [f"x{p}" for p in owner],
+            "game_id": [f"x{g}" for g in range(n)],
+            "rank": ["1D"] * n,
+            "color": ["B" if g % 2 else "W" for g in range(n)],
+            "n_moves": [N_MOVES] * n,
+            "player_idx": owner,
+            "rank_idx": [RANKS.index("1D")] * n,
+            "hd": [0] * (n - 1) + [3],
+        }
+    ).to_parquet(extra / "meta.parquet", index=False)
+    cfg["rerank"]["stem"] = {"dim": 8, "layers": 1, "heads": 2, "ffn": 16, "dropout": 0.0}
+    cfg["train"].update(
+        extra_store=str(extra),
+        extra_players=3,
+        extra_seed=1,
+        extra_max_games_per_player=15,
+        max_handicap=1,
+        extra_feature_cache=str(tmp_path / "extra_features.npy"),
+    )
+    out = train_reranker(cfg)
+    stem = load_stem(out, torch.device("cpu"))
+    assert stem is not None and stem.embedding_dim == 8
+    assert load_stem(tmp_path / "ckpt" / "step_000002.pt", torch.device("cpu")) is not None
+    # The stem was trained: its weights moved away from the seeded initialisation.
+    torch.manual_seed(0)
+    init = MoveSequenceModel(1, exact_features=1, max_moves=48, **cfg["rerank"]["stem"])
+    moved = sum(
+        float((a.detach() - b).abs().sum()) for a, b in zip(stem.parameters(), init.parameters())
+    )
+    assert moved > 0
+    # Three of four extra players, at most 15 games each, the HD 3 game dropped.
+    extra_rows = np.load(tmp_path / "extra_features_v1.rows.npy")
+    assert len(extra_rows) == 3 * 15 and n - 1 not in extra_rows
+    reranker = load_reranker(out, torch.device("cpu"))
+    assert reranker.kwargs["in_dim"] == 8
+    tokens = own_move_tokens(stem, *[x.numpy() for x in _inputs()])
+    assert tokens[0].dtype == torch.float16 and tokens[0].shape[1] == 8
+
+
+def test_own_move_tokens_grad_keeps_the_graph():
+    torch.manual_seed(0)
+    model = MoveSequenceModel(4, exact_features=1, **SMALL)
+    tokens = own_move_tokens(model, *[x.numpy() for x in _inputs()], grad=True)
+    assert tokens[0].dtype == torch.float32 and tokens[0].requires_grad
+    sum(t.sum() for t in tokens).backward()
+    assert any(p.grad is not None and p.grad.abs().sum() > 0 for p in model.parameters())
+    assert not own_move_tokens(model, *[x.numpy() for x in _inputs()])[0].requires_grad
