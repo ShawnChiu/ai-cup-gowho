@@ -946,14 +946,17 @@ def cmd_rerank_score(cfg) -> None:
     from .moveseq.evaluation import EvalGames
     from .moveseq.inference import load_checkpoint
     from .rerank.scoring import rerank_scores
-    from .rerank.training import load_reranker
+    from .rerank.training import load_reranker, load_stem
     from .utils.device import resolve_device
 
     log = get_logger()
     device = resolve_device(cfg.dotted("eval.device", "auto"))
     split = cfg.dotted("eval.run_on", "val")
-    encoder = load_checkpoint(cfg.get_path("rerank.encoder"), device)
     reranker = load_reranker(cfg.get_path("train.checkpoint"), device)
+    # A reranker trained with rerank.stem reads the tokens of its own stem.
+    encoder = load_stem(cfg.get_path("train.checkpoint"), device)
+    if encoder is None:
+        encoder = load_checkpoint(cfg.get_path("rerank.encoder"), device)
     games = EvalGames.load(
         LocalEvalSet.at(cfg.get_path("eval.out_dir"), split),
         encoder.exact_features,

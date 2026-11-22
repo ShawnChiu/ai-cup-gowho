@@ -9,6 +9,17 @@ negatives are the hard ones a top-20 rerank has to separate.
 
 The encoder stays frozen, so a step runs it forward only on the episode's
 games and needs no stored tokens.
+
+``rerank.stem`` (a dict of :class:`MoveSequenceModel` settings) replaces the
+frozen encoder's tokens with those of a fresh, small move-sequence model that is
+trained together with the reranker, so the reranker no longer sees the moves
+through the identity encoder; the frozen encoder then only picks the episode
+neighbours. The stem is saved in the reranker checkpoint (:func:`load_stem`).
+
+``train.extra_store`` adds players of a second store (e.g. OGS) to the
+episodes: ``train.extra_players`` (``all`` or a count drawn with
+``train.extra_seed``), at most ``train.extra_max_games_per_player`` games each,
+features cached at ``train.extra_feature_cache``. Episodes mix both stores.
 """
 
 from __future__ import annotations
@@ -25,7 +36,7 @@ from ..data import GameStore
 from ..models.training import lr_factor
 from ..moveseq.features import store_features
 from ..moveseq.inference import embed_games, load_checkpoint
-from ..moveseq.model import pad_games
+from ..moveseq.model import MoveSequenceModel, pad_games
 from ..splits import load_splits
 from ..utils.device import resolve_device
 from ..utils.logging import get_logger
@@ -118,6 +129,7 @@ def nearest_players(prototypes: np.ndarray, k: int, device: torch.device) -> np.
 def build_reranker(cfg, in_dim: int) -> RerankModel:
     section = dict(cfg.dotted("rerank", {}))
     section.pop("encoder", None)
+    section.pop("stem", None)
     unknown = set(section) - set(MODEL_KEYS)
     if unknown:
         raise ValueError(f"unknown rerank settings: {sorted(unknown)}")
@@ -130,6 +142,50 @@ def save_reranker(path: Path, model: RerankModel, extra: dict | None = None) -> 
     payload = {"kind": "rerank", "state": model.state_dict(), "model": model.kwargs}
     payload.update(extra or {})
     torch.save(payload, path)
+
+
+def stem_payload(stem: MoveSequenceModel | None) -> dict:
+    if stem is None:
+        return {}
+    return {"stem": {"model": stem.kwargs, "n_players": 1, "state": stem.state_dict()}}
+
+
+def load_stem(path: str | Path, device: torch.device) -> MoveSequenceModel | None:
+    """The token stem a reranker was trained with (``rerank.stem``), or None."""
+    checkpoint = torch.load(Path(path), map_location="cpu", weights_only=False)
+    if "stem" not in checkpoint:
+        return None
+    stem = MoveSequenceModel(checkpoint["stem"]["n_players"], **checkpoint["stem"]["model"])
+    stem.load_state_dict(checkpoint["stem"]["state"])
+    return stem.to(device).eval()
+
+
+def extra_players(cfg, need: int, seed: int):
+    """Players of ``train.extra_store`` with at least ``need`` usable games.
+
+    Returns their ``player_idx`` values, their store rows (one sorted array
+    each) and the store.
+    """
+    store = GameStore.open(cfg.get_path("train.extra_store"))
+    by_player = select_rows(
+        store.meta,
+        max_handicap=cfg.dotted("train.max_handicap", None),
+        max_games=cfg.dotted("train.extra_max_games_per_player", None),
+        seed=seed,
+    )
+    available = np.array(sorted(p for p, r in by_player.items() if len(r) >= need))
+    wanted = cfg.dotted("train.extra_players", "all")
+    if wanted == "all":
+        chosen = available
+    elif isinstance(wanted, int) and 0 < wanted <= len(available):
+        extra_seed = cfg.dotted("train.extra_seed", None)
+        rng = np.random.default_rng(seed if extra_seed is None else extra_seed)
+        chosen = np.sort(rng.choice(available, wanted, replace=False))
+    else:
+        raise ValueError(
+            f"train.extra_players must be 'all' or 1..{len(available)}, got {wanted!r}"
+        )
+    return chosen, [by_player[int(p)] for p in chosen], store
 
 
 def load_reranker(path: str | Path, device: torch.device) -> RerankModel:
@@ -148,6 +204,12 @@ def train_reranker(cfg) -> Path:
     for p in encoder.parameters():
         p.requires_grad_(False)
     max_moves, version = encoder.max_moves, encoder.exact_features
+    stem = None
+    if cfg.dotted("rerank.stem", None):
+        torch.manual_seed(seed)
+        settings = dict(cfg.dotted("rerank.stem"))
+        settings.update(exact_features=version, max_moves=max_moves)
+        stem = MoveSequenceModel(1, **settings).to(device)
 
     store_key = "train.store_dir" if cfg.dotted("train.store_dir", None) else "data.store_dir"
     store = GameStore.open(cfg.get_path(store_key))
@@ -177,25 +239,68 @@ def train_reranker(cfg) -> Path:
         len(rows),
     )
 
-    all_moves, offsets = np.asarray(store._moves), store.offsets
-    is_black = (meta["color"] == "B").to_numpy()
-    is_handicap = (meta["hd"] == 1).to_numpy()
-    features = None
-    if version:
-        started = time.time()
-        cache = None
-        if cfg.dotted("train.feature_cache", None) is not None:
-            path = cfg.get_path("train.feature_cache")
-            cache = path.with_name(f"{path.stem}_v{version}.npy")
-        features = store_features(store, rows, version, max_moves, cache)
-        log.info("exact move features v%d ready in %.0fs", version, time.time() - started)
+    def source(store, rows, cache_key):
+        features = None
+        if version:
+            started = time.time()
+            cache = None
+            if cfg.dotted(cache_key, None) is not None:
+                path = cfg.get_path(cache_key)
+                cache = path.with_name(f"{path.stem}_v{version}.npy")
+            features = store_features(store, rows, version, max_moves, cache)
+            log.info("exact move features v%d ready in %.0fs", version, time.time() - started)
+        return (
+            np.asarray(store._moves),
+            store.offsets,
+            (store.meta["color"] == "B").to_numpy(),
+            (store.meta["hd"] == 1).to_numpy(),
+            rows,
+            features,
+        )
+
+    sources = [source(store, rows, "train.feature_cache")]
+    n_main = len(meta)
+    if cfg.dotted("train.extra_store", None):
+        # Rows of the extra store are numbered after the main store's.
+        chosen, extra_rows, extra_store = extra_players(cfg, need, seed)
+        players = list(players) + [-1 - int(p) for p in chosen]
+        player_rows = player_rows + [n_main + r for r in extra_rows]
+        sources.append(
+            source(extra_store, np.sort(np.concatenate(extra_rows)), "train.extra_feature_cache")
+        )
+        log.info(
+            "reranker: plus %d players of %s (%d games)",
+            len(chosen),
+            extra_store.root,
+            sum(len(r) for r in extra_rows),
+        )
 
     def batch(game_rows: np.ndarray):
-        moves = pad_games([all_moves[offsets[i] : offsets[i + 1]] for i in game_rows], max_moves)
-        f = None
-        if features is not None:
-            f = np.asarray(features[np.searchsorted(rows, game_rows)])
-        return moves, is_black[game_rows], is_handicap[game_rows], f
+        if len(sources) == 1:
+            all_moves, offsets, is_black, is_handicap, rows_, features = sources[0]
+            moves = pad_games(
+                [all_moves[offsets[i] : offsets[i + 1]] for i in game_rows], max_moves
+            )
+            f = None
+            if features is not None:
+                f = np.asarray(features[np.searchsorted(rows_, game_rows)])
+            return moves, is_black[game_rows], is_handicap[game_rows], f
+        games, black, hd, f = [], [], [], []
+        for g in game_rows:
+            k = int(g >= n_main)
+            i = int(g - n_main) if k else int(g)
+            all_moves, offsets, is_black, is_handicap, rows_, features = sources[k]
+            games.append(all_moves[offsets[i] : offsets[i + 1]])
+            black.append(is_black[i])
+            hd.append(is_handicap[i])
+            if features is not None:
+                f.append(np.asarray(features[np.searchsorted(rows_, i)]))
+        return (
+            pad_games(games, max_moves),
+            np.array(black),
+            np.array(hd),
+            np.stack(f) if f else None,
+        )
 
     embed_batch = cfg.dotted("train.embedding_batch_size", 256)
     amp = cfg.dotted("train.amp", True)
@@ -223,15 +328,19 @@ def train_reranker(cfg) -> Path:
         query_sizes=query_sizes,
         seed=seed,
     )
-    model = build_reranker(cfg, encoder.embedding_dim).to(device)
+    model = build_reranker(cfg, (stem or encoder).embedding_dim).to(device)
     log.info("reranker: %d parameters", sum(p.numel() for p in model.parameters()))
+    params = list(model.parameters())
+    if stem is not None:
+        params += [p for n, p in stem.named_parameters() if not n.startswith("identity_head")]
+        log.info("token stem (trained): %d parameters", sum(p.numel() for p in stem.parameters()))
 
     steps = cfg.dotted("train.steps", 20000)
     max_minutes = cfg.dotted("train.max_minutes", None)
     q_limit = cfg.dotted("train.query_tokens", 256)
     g_limit = cfg.dotted("train.gallery_tokens", 1024)
     optimizer = torch.optim.AdamW(
-        model.parameters(),
+        params,
         lr=cfg.dotted("train.learning_rate", 3e-4),
         weight_decay=cfg.dotted("train.weight_decay", 0.01),
     )
@@ -261,7 +370,13 @@ def train_reranker(cfg) -> Path:
         episode = sampler.sample()
         n_gallery = episode.gallery_rows.size
         game_rows = np.concatenate([episode.gallery_rows.ravel(), *episode.query_rows])
-        tokens = own_move_tokens(encoder, *batch(game_rows), batch_size=embed_batch, amp=amp)
+        tokens = own_move_tokens(
+            stem or encoder,
+            *batch(game_rows),
+            batch_size=embed_batch,
+            amp=amp,
+            grad=stem is not None,
+        )
         per = sampler.gallery_size
         g_sets = [torch.cat(tokens[i * per : (i + 1) * per]) for i in range(len(episode.players))]
         q_sets, at = [], n_gallery
@@ -278,7 +393,7 @@ def train_reranker(cfg) -> Path:
         optimizer.zero_grad(set_to_none=True)
         loss.backward()
         if grad_clip:
-            nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+            nn.utils.clip_grad_norm_(params, grad_clip)
         optimizer.step()
         scheduler.step()
         acc = float((logits.argmax(1) == target).float().mean())
@@ -297,7 +412,9 @@ def train_reranker(cfg) -> Path:
                 elapsed,
             )
         if checkpoint_every and step % checkpoint_every == 0 and step != steps:
-            save_reranker(checkpoint_dir / f"step_{step:06d}.pt", model, {"step": step})
+            save_reranker(
+                checkpoint_dir / f"step_{step:06d}.pt", model, {"step": step, **stem_payload(stem)}
+            )
         if max_minutes is not None and elapsed >= max_minutes:
             log.info("stopping at step %d: train.max_minutes=%s reached", step, max_minutes)
             break
@@ -306,7 +423,12 @@ def train_reranker(cfg) -> Path:
     save_reranker(
         out,
         model,
-        {"step": step, "encoder": str(cfg.get_path("rerank.encoder")), "config": dict(cfg)},
+        {
+            "step": step,
+            "encoder": str(cfg.get_path("rerank.encoder")),
+            "config": dict(cfg),
+            **stem_payload(stem),
+        },
     )
     log.info("checkpoint written to %s", out)
     return out
