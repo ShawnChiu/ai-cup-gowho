@@ -153,6 +153,7 @@ python -m gowho.cli moveseq-train --config configs/moveseq.yaml --set run.name=<
 | `eval.shrinkage`／`hubness_weight`／`hubness_k` | `10`／`0.5`／`30` | 同色原型的收縮量與 hubness 懲罰 |
 | `train.extra_players` | `0` | 從 `train.extra_store` 加入的外部玩家數（整數，或 `all`），每人多一個 ArcFace 類別；`train.extra_seed` 決定抽哪些人（預設同 `seed`）。只加進訓練，holdout 與評分集不變 |
 | `train.extra_games_per_epoch` | — | 外部玩家每個 epoch 只重抽這麼多盤，大 store 也維持固定步數與記憶體；要配 `train.feature_cache` |
+| `train.pseudo_labels` | — | npz（`rows`＝train store 的盤、`player_idx`＝偽標籤玩家）：把這些訓練棋的對手那一方（執色反過來）當成該玩家再訓練一次。只留訓練盤（不含 holdout）、訓練類別、標籤不是擁有者的；盤數是額外加的，要維持步數就把 `train.extra_games_per_epoch` 調低同樣盤數（B120） |
 | `train.feature_cache` | — | 真實盤面特徵的快取檔路徑（檔名會加上特徵版本） |
 | `train.max_handicap` | — | 設成 `1` 排除 HD ≥ 2 的讓子棋 |
 | `train.enroll` | — | 候選池 CSV（格式同評分集的 `candidates.csv`）：從 `train.init_checkpoint` 開始，把每位候選人加成一個 ArcFace 類別，微調 `train.steps` 步。微調過的模型只能回答同一個候選池 |
