@@ -238,3 +238,79 @@ def test_select_rows_filters_handicap_and_caps_games():
         and set(capped[1]) <= {3, 4, 5}
         and capped[1].tolist() == sorted(capped[1])
     )
+
+
+def _pool(path, n_players=6, games_each=4):
+    """A candidates.csv of ``n_players`` unseen players."""
+    from gowho.sgf import moves_to_sgf
+
+    rows = [
+        {
+            "player_id": f"c{p}",
+            "sgf_content": moves_to_sgf(_game(200 + p * games_each + g)),
+            "color": "B" if g % 2 == 0 else "W",
+        }
+        for p in range(n_players)
+        for g in range(games_each)
+    ]
+    pd.DataFrame(rows[::-1]).to_csv(path, index=False)
+    return path
+
+
+def test_pool_samplers_split_players_and_games():
+    from gowho.rerank.training import pool_samplers
+
+    owner = np.repeat(np.arange(10), 4)
+    prototypes = np.random.default_rng(0).normal(size=(10, 5)).astype(np.float32)
+    train, held, held_players = pool_samplers(
+        owner,
+        prototypes,
+        holdout=0.3,
+        neighbours=50,
+        players_per_episode=3,
+        query_sizes=(1, 2),
+        device=torch.device("cpu"),
+    )
+    assert len(held_players) == 3
+    held_games = set(np.flatnonzero(np.isin(owner, held_players)))
+    for _ in range(20):
+        episode = train.sample()
+        for g, q in zip(episode.gallery_rows, episode.query_rows):
+            assert len(q) in (1, 2) and len(g) + len(q) == 4
+            assert not set(g) & set(q)
+            assert len(set(owner[np.concatenate([g, q])])) == 1
+            assert not set(g) & held_games and not set(q) & held_games
+        h = held.sample()
+        assert set(owner[np.concatenate(h.query_rows)]) <= set(held_players)
+
+
+def test_enroll_fine_tunes_a_reranker_on_a_pool(cfg, tmp_path, caplog):
+    start = load_reranker(train_reranker(cfg), torch.device("cpu"))
+    tuned = Config(dict(cfg))
+    tuned["train"] = dict(
+        cfg["train"],
+        init_checkpoint=str(tmp_path / "ckpt" / "final.pt"),
+        enroll=str(_pool(tmp_path / "candidates.csv")),
+        enroll_fraction=1.0,
+        enroll_holdout=0.5,
+        enroll_eval_episodes=2,
+        enroll_eval_every=1,
+        learning_rate=0.01,
+        checkpoint=str(tmp_path / "tuned.pt"),
+        checkpoint_dir=str(tmp_path / "tuned"),
+    )
+    with caplog.at_level("INFO"):
+        out = train_reranker(tuned)
+    assert "enrolled pool" in caplog.text and "held out" in caplog.text
+    payload = torch.load(out, weights_only=False)
+    assert [s for s, _ in payload["pool_held_out_loss"]] == [0, 1, 2, 3]
+    after = load_reranker(out, torch.device("cpu"))
+    changed = [
+        not torch.equal(a, b)
+        for a, b in zip(start.state_dict().values(), after.state_dict().values())
+    ]
+    assert any(changed)
+
+    tuned["train"] = dict(tuned["train"], init_checkpoint=None)
+    with pytest.raises(ValueError, match="init_checkpoint"):
+        train_reranker(tuned)
