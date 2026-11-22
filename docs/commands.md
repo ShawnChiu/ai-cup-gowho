@@ -127,6 +127,9 @@ python -m gowho.cli moveseq-train --config configs/moveseq.yaml --set run.name=<
 python -m gowho.cli moveseq-eval  --config configs/moveseq.yaml --set run.name=<名稱>                    # 評估 final.pt（預設 v2 big）
 # 原型對齊微調：從已訓練好的模型接 1 epoch，固定學習率 1e-4
 python -m gowho.cli moveseq-train --config configs/moveseq.yaml --set run.name=<名稱> --set seed=<原模型 seed>   --set train.init_checkpoint=runs/<原模型>/final.pt --set train.epochs=1 --set train.learning_rate=0.0001   --set train.warmup_steps=200 --set train.lr_schedule=none --set train.proto.players=32
+# 下一手預訓練（因果遮罩，最多 4 小時，每小時存一次，增益 < 0.005 提早停），再從它起訓身分模型（身分頭重新初始化）
+python -m gowho.cli moveseq-train --config configs/moveseq.yaml --set run.name=moveseq_nextmove_pre --set train.objective=nextmove   --set train.epochs=7 --set train.max_hours=4 --set train.checkpoint_hours=1 --set train.min_hourly_gain=0.005   --set train.checkpoint=runs/moveseq_nextmove_pre/final.pt --set train.checkpoint_dir=runs/moveseq_nextmove_pre/checkpoints
+python -m gowho.cli moveseq-train --config configs/moveseq.yaml --set run.name=<名稱> --set train.learning_rate=0.00025   --set train.init_checkpoint=runs/moveseq_nextmove_pre/final.pt --set train.init_skip_head=true
 ```
 
 - 第一次訓練會把整個訓練集重播一遍算盤面特徵（約 2～4 分鐘），存到 `data/processed/moveseq_features_v<版本>.npy`，之後直接讀
@@ -142,6 +145,9 @@ python -m gowho.cli moveseq-train --config configs/moveseq.yaml --set run.name=<
 | `train.d4` | `false` | 每盤隨機旋轉翻轉；評估時配 `eval.d4_tta` |
 | `train.limit_games` | — | 只用隨機抽出的 N 盤（快速檢查用） |
 | `train.init_checkpoint` | — | 從這個 checkpoint 的權重開始（模型設定須相同），用於微調 |
+| `train.init_skip_head` | `false` | 載入 `train.init_checkpoint` 時略過身分頭（`identity_head.*`）、重新初始化，用於從玩家數不同的 checkpoint（例如下一手預訓練）起訓；身分頭以外有鍵對不上仍會報錯 |
+| `train.objective` | `arcface` | `nextmove`：不訓練身分，改用因果遮罩預測每一手的下一手（預訓練用）；不能和 `train.proto`、`train.d4`、`train.ema_decay`、`train.enroll` 一起用 |
+| `train.max_hours`／`checkpoint_hours`／`min_hourly_gain` | —／`1`／— | 只在 `nextmove` 有效：最多訓練幾小時；每隔幾小時在 holdout 量一次下一手 Top-1 並存 `train.checkpoint_dir/hour_NN.pt`；比上一次增益小於 `min_hourly_gain` 就提早停 |
 | `train.proto.players` | `0` | 原型 loss（GE2E 式）：每批 players 人 × `games_per_player` 盤，每盤對批內各人平均（自己的用 leave-one-out）做 cosine softmax（`temperature`），再加 `arcface_weight` × ArcFace；`0` 為關閉。`sampling: games` 玩家依盤數比例抽、`players` 每位玩家機率相同；`loss_weight: 0` 只保留分組抽樣（純 ArcFace） |
 | `eval.shrinkage`／`hubness_weight`／`hubness_k` | `10`／`0.5`／`30` | 同色原型的收縮量與 hubness 懲罰 |
 | `train.extra_players` | `0` | 從 `train.extra_store` 加入的外部玩家數（整數，或 `all`），每人多一個 ArcFace 類別；`train.extra_seed` 決定抽哪些人（預設同 `seed`）。只加進訓練，holdout 與評分集不變 |
