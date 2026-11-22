@@ -193,6 +193,64 @@ def mix_rerank(scores: np.ndarray, rerank: np.ndarray, weight: float) -> np.ndar
     return mixed * (scores.std() / mixed.std())
 
 
+def local_features(embeddings: Sequence[np.ndarray], black: np.ndarray) -> np.ndarray:
+    """Per-game features for :func:`top5_local_rerank`: L2-normalised members side by side, plus colour."""
+    parts = [l2_normalize(np.asarray(e, dtype=np.float64)) for e in embeddings]
+    return np.hstack([*parts, np.asarray(black, dtype=np.float64)[:, None]])
+
+
+def _z_in_row(x: np.ndarray) -> np.ndarray:
+    sd = x.std(axis=1, keepdims=True)
+    sd[sd < 1e-12] = 1.0
+    return (x - x.mean(axis=1, keepdims=True)) / sd
+
+
+def top5_local_rerank(
+    scores: np.ndarray,
+    gallery_features: np.ndarray,
+    gallery_owner: np.ndarray,
+    query_features: np.ndarray,
+    query_question: np.ndarray,
+    weight: float = 0.5,
+    c: float = 0.03,
+    max_iter: int = 300,
+) -> np.ndarray:
+    """Reorder each question's top 5 with a classifier trained on just those five players.
+
+    For question ``i`` the five best candidates of ``scores`` (read after
+    Sinkhorn) get a 5-class logistic regression on their gallery games, features
+    standardised on those games; ``g`` is the summed log-probability of the
+    question's games. The new order sorts ``z(scores) + weight * z(g)``, both
+    z-scored inside the five, so the set of five never changes. Returns
+    ``(questions, 5)`` candidate indices.
+    """
+    import warnings
+
+    from sklearn.exceptions import ConvergenceWarning
+    from sklearn.linear_model import LogisticRegression
+
+    top5 = np.argsort(-scores, axis=1, kind="stable")[:, :5]
+    if weight == 0:
+        return top5
+    by_owner = {k: np.flatnonzero(gallery_owner == k) for k in np.unique(top5)}
+    g = np.zeros(top5.shape)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", ConvergenceWarning)
+        for i, row in enumerate(top5):
+            # fit in a fixed class order so a question's result is reproducible
+            players = np.sort(row)
+            games = [by_owner[k] for k in players]
+            x = gallery_features[np.concatenate(games)]
+            y = np.repeat(np.arange(5), [len(r) for r in games])
+            mu, sd = x.mean(axis=0), x.std(axis=0)
+            sd[sd < 1e-8] = 1.0
+            clf = LogisticRegression(C=c, max_iter=max_iter, solver="lbfgs").fit((x - mu) / sd, y)
+            q = (query_features[query_question == i] - mu) / sd
+            g[i] = clf.predict_log_proba(q).sum(axis=0)[np.searchsorted(players, row)]
+    key = _z_in_row(np.take_along_axis(scores, top5, axis=1)) + weight * _z_in_row(g)
+    return np.take_along_axis(top5, np.argsort(-key, axis=1, kind="stable"), axis=1)
+
+
 def official_points(scores: np.ndarray, truth: np.ndarray) -> np.ndarray:
     """Per-question points: ``exp(-r)`` for the true candidate at rank ``r < 5``."""
     top5 = np.argsort(-scores, axis=1)[:, :5]

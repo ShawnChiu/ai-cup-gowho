@@ -10,12 +10,14 @@ from gowho.ensemble import (
     combine,
     embedding_scores,
     load_member,
+    local_features,
     mix_rerank,
     official_points,
     one_per_player_samples,
     one_per_player_score,
     sinkhorn_capped,
     sinkhorn_two_slot,
+    top5_local_rerank,
 )
 
 #: The default hubness k=30 exceeds these toy galleries' other-player games.
@@ -127,6 +129,27 @@ def test_mix_rerank_fills_missing_with_row_minimum_and_keeps_scale():
     assert np.argmax(mix_rerank(scores, rerank, 10.0)[0]) == 5
     with pytest.raises(ValueError):
         mix_rerank(scores, np.full((4, 6), np.nan), 0.5)
+
+
+def test_top5_local_rerank_keeps_the_five_and_follows_the_games():
+    rng = np.random.default_rng(3)
+    n_cand, dim = 8, 6
+    centres = rng.normal(size=(n_cand, dim)) * 3
+    owner = np.repeat(np.arange(n_cand), 6)
+    gallery = local_features([centres[owner] + rng.normal(size=(len(owner), dim))], owner % 2)
+    truth = np.array([4, 1])
+    query_question = np.array([0, 0, 1, 1])
+    near = centres[truth[query_question]] + 0.1 * rng.normal(size=(4, dim))
+    queries = local_features([near], [0, 1, 0, 1])
+    # base order 0..7: the truth sits inside the top 5 but not first
+    scores = np.tile(-np.arange(n_cand, dtype=float), (2, 1))
+    np.testing.assert_array_equal(
+        top5_local_rerank(scores, gallery, owner, queries, query_question, weight=0),
+        np.tile(np.arange(5), (2, 1)),
+    )
+    order = top5_local_rerank(scores, gallery, owner, queries, query_question, weight=5.0, c=1.0)
+    np.testing.assert_array_equal(np.sort(order, axis=1), np.tile(np.arange(5), (2, 1)))
+    np.testing.assert_array_equal(order[:, 0], truth)
 
 
 def test_official_points():
