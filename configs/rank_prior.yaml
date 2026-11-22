@@ -1,0 +1,22 @@
+inherits: local_eval.yaml
+
+# 對手錨定段位先驗（B126，issue #154）的配對核與身分頭，給 ensemble.rank_prior 讀：
+#   python -m gowho.cli rank-prior --config configs/rank_prior.yaml
+# 用編碼器的 ArcFace 頭認出訓練棋對手那一方是哪位訓練玩家，統計「本人段位 − 對手段位」
+# 在互先／讓先執黑／讓先執白三種棋裡的分布。seed 與 train.val_games 要和編碼器訓練時相同
+# （B63c：seed 8、2048），才會排除它的 holdout 盤。
+seed: 8
+train:
+  val_games: 2048
+  amp: true
+
+rank_prior:
+  encoder: runs/moveseq_nextmove_arc12/final.pt   # B63c
+  class_splits: [train]       # 身分頭前面依 player_idx 排的類別是這些切分的玩家
+  min_confidence: 0.9         # 對手的頭 softmax 最大值 ≥ 這個值才算進配對核
+  pseudo_count: 1.0
+  batch_size: 512
+  device: auto
+  heads: null                 # 改讀已存的頭輸出（格式同 runs/b120_opplabel/heads.npz），不重算 embedding
+  limit_games: null           # 只隨機取 N 盤（快速檢查用）
+  out: runs/b126_opprank/rank_prior.npz
