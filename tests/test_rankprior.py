@@ -129,6 +129,48 @@ def test_pool_term_prefers_the_candidate_of_the_same_rank(tmp_path):
         pool_term({k: v for k, v in _pool().items() if k != "opp_q"}, loaded, 0.5)
 
 
+def test_ensemble_rank_prior_is_realigned_and_reorders(tmp_path):
+    from gowho.cli import main
+
+    pool = _pool()
+    _model().save(tmp_path / "model.npz")
+    flipped = dict(pool, qids=pool["qids"][::-1], q_question=1 - pool["q_question"])
+    np.savez(tmp_path / "opp_pub.npz", **flipped)
+    # the identity scores lean the wrong way by a small margin
+    np.savez(
+        tmp_path / "cnn_pub.npz",
+        scores=np.array([[0.1, 0.0], [0.0, 0.1]]),
+        question_ids=pool["qids"],
+        candidate_ids=pool["cids"],
+        qids=pool["qids"],
+        cids=pool["cids"],
+        nq=np.array([2, 1]),
+    )
+    pd.DataFrame({"question_id": list(pool["qids"]), "top_1": ["x", "x"]}).to_csv(
+        tmp_path / "base.csv", index=False
+    )
+
+    def run(weight: float) -> list[str]:
+        cfg = tmp_path / "ens.yaml"
+        cfg.write_text(
+            "ensemble:\n"
+            f"  cnn_groups: [{{weight: 1, files: ['{(tmp_path / 'cnn_{set}.npz').as_posix()}']}}]\n"
+            "  sinkhorn_temperature: 0\n"
+            f"  rank_prior: {{model: '{(tmp_path / 'model.npz').as_posix()}', "
+            f"embeddings: '{(tmp_path / 'opp_{set}.npz').as_posix()}', weight: {weight}}}\n"
+            "  submit:\n"
+            "    sets: [pub]\n"
+            f"    base: '{(tmp_path / 'base.csv').as_posix()}'\n"
+            f"    out: '{(tmp_path / 'out.csv').as_posix()}'\n",
+            encoding="utf-8",
+        )
+        assert main(["ensemble-submit", "--config", str(cfg)]) == 0
+        return pd.read_csv(tmp_path / "out.csv")["top_1"].tolist()
+
+    assert run(0.0) == ["low", "high"]
+    assert run(5.0) == ["high", "low"]
+
+
 torch = pytest.importorskip("torch")
 
 N_MOVES = 40
