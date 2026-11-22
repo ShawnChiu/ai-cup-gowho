@@ -2,23 +2,26 @@
 
 這裡只放目前最佳的組成與分數。每個實驗的假設、做法與結果記在 GitHub issue（label「研究紀錄」）和對應的 PR。
 
-## 目前最佳（2026-11-20）
+## 目前最佳（2026-11-22）
 
-設定檔 [ensemble_b64.yaml](../configs/ensemble_b64.yaml)，重現指令見 [commands.md](commands.md#重現目前最佳)。
+設定檔 [ensemble_b104.yaml](../configs/ensemble_b104.yaml)，重現指令見 [commands.md](commands.md#重現目前最佳)。
 
 | 步驟 | 內容 |
 |---|---|
-| CNN（權重 0.3） | `handicap_split2` 的 epoch 13、16、20，與四個舊切分模型各半（舊切分模型看過模擬集的玩家，只用在提交檔） |
-| 序列模型（權重 0.7） | `moveseq_ogs30k`（加 OGS 全部約 3 萬位玩家）與 `moveseq_ogs_hd1`（加 OGS 6,807 人、排除讓子棋，再在各題組的候選人上微調 300 步）平均 |
-| 重排 | 前 20 名用重排器 `rerank_full_ogs` 重新打分，權重 0.25 |
+| 序列模型 | `moveseq_nextmove_arc12`（B63c：下一手預訓練起訓，加 OGS 全部約 3 萬位玩家）與 `moveseq_nextmove_hd1`（B80：下一手預訓練起訓，加 OGS 6,807 人、排除讓子棋，再在各題組的候選人上微調 300 步）平均；`seq_weight` 1.0（CNN 不進分數，只用來定分數尺度） |
+| 重排 | 前 20 名用重排器 `rerank_b63c`（B63c 當編碼器）重新打分，權重 0.25 |
 | 指派 | 兩格 Sinkhorn：溫度 0.03，每位候選人第二題扣 λ = 5 |
+| 前 5 名重排 | 每題 Sinkhorn 後的前 5 名，用這 5 人的 gallery 逐盤 embedding（兩個序列模型各自 L2 後並排，加執色）訓 5 類 logistic regression（C = 0.03），前 5 名內依 z(Sinkhorn 分數) + 0.5·z(LR) 重排；前 5 名的人選不變 |
 
-| 評分集 | 分數 |
-|---|---:|
-| v2 big val，40 組一人一題 | 0.8281 |
-| v2 big test，40 組一人一題 | 0.8182 |
+| 評分集（40 組一人一題） | p = 0 | p = 0.08 | p = 0.1 |
+|---|---:|---:|---:|
+| v2 big val | 0.8487 | 0.8351 | 0.8306 |
+| v2 big test | 0.8344 | 0.8256 | 0.8235 |
+| eval_v2_b93 test（6,000 題） | 0.8374 | 0.8193 | 0.8218 |
 
-提交檔 `runs/submissions/20261120_v2_ens5w30_seqx30khd1enrw70_rerank025_twoslot003l5.csv`。
+p 是每題改抽「同組裡已出現過的玩家」的機率（正式題組有人出現兩次，p = 0.08 接近實況）；p = 0 即一人一題。前 5 名重排的權重 0.5 在 v2 big val 上選，val 的數字偏樂觀。
+
+提交檔 `runs/submissions/20261122_v2_seqonly_rerankB78025_twoslot003l5_postLR05_oldB82w10.csv`。新題（pub2、priv2）由 `ensemble-submit` 產生；第一輪測試題（pub_、priv_）沿用同一份檔案裡的列，做法是同樣的兩個序列成員在舊題上打分後用匈牙利法取第 1 名、Sinkhorn 取第 2–5 名（還不在 `src/`）。
 
 ## 評分方式
 

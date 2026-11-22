@@ -135,6 +135,7 @@ python -m gowho.cli moveseq-train --config configs/moveseq.yaml --set run.name=<
 - 第一次訓練會把整個訓練集重播一遍算盤面特徵（約 2～4 分鐘），存到 `data/processed/moveseq_features_v<版本>.npy`，之後直接讀
 - 每個 epoch 結束會在 log 印 holdout Top-1 與評分集分數，不需要另外跑 sweep
 - `moveseq-eval` 加 `--set eval.scores_path=<路徑>.npz` 會存下分數矩陣，供 ensemble 用
+- `moveseq-eval` 加 `--set eval.embeddings_path=<路徑>.npz` 另外存逐盤 embedding（gallery 與題目盤，含擁有者、執色、題號），供 `ensemble.local_rerank` 用
 
 | 設定 | 預設 | 說明 |
 |---|---|---|
@@ -203,43 +204,42 @@ python -m gowho.cli ensemble-submit --config configs/ensemble.yaml --set ensembl
 - 序列模型在正式題（`pub2`、`priv2`）與模擬集的 embedding：`python scripts/moveseq_embed.py --checkpoint runs/<run>/final.pt --name <run> --sets local pub2 priv2 --out runs/b7_seq/emb`（embed 設定與 `moveseq-eval` 相同）
 - 重排器分數：`ensemble.rerank.file`（`rerank-score` 存的分數檔，前 K 名以外是 NaN）、`ensemble.rerank.weight`（a）；有限值做全矩陣 z-score，缺的補該題最小 z，加權後縮回原本的標準差
 - 兩格 Sinkhorn：`ensemble.sinkhorn_second_slot`（λ）設了之後，每位候選人可以再接一題，第二格 logit 扣 λ（以 分數/溫度 為單位）；不設就是一格
-- `configs/ensemble_b64.yaml` 是目前最佳，步驟見下一節
+- `ensemble.save_scores`：混合後、重排前的分數存到這個路徑（含 `{set}`），給 `rerank-score` 當 `eval.base_scores`
+- 前 5 名 LR 重排：`ensemble.local_rerank.weight`（a，`0` 為關閉）、`c`（logistic regression 的 C，預設 0.03）、`embeddings`（`moveseq-eval` 的 `eval.embeddings_path` 檔，可列多個、各自 L2 後並排）。Sinkhorn 之後，每題用前 5 名的 gallery 逐盤訓 5 類 LR，前 5 名內依 z(分數) + a·z(LR 對數機率和) 重排，人選不變；只在 `ensemble-submit` 生效，提交檔要剛好 5 欄
+- `configs/ensemble_b104.yaml` 是目前最佳，步驟見下一節
 
 ## 重現目前最佳
 
-[results.md](results.md#目前最佳2026-11-20) 的組合。CNN 成員與重排器沿用已訓練好的 checkpoint，這裡列序列成員與融合。官方考卷放在 `data/interim/official2/{pub2,priv2}/`（格式同評分集）。
+[results.md](results.md#目前最佳2026-11-22) 的組合。官方考卷放在 `data/interim/official2/{pub2,priv2}/`（格式同評分集）。下面的 `<tag>` 是 `pub2`、`priv2`。
 
 ```bash
-# 序列成員 1：x30k（OGS 全部玩家，每 epoch 抽 874,297 盤 OGS，12 epoch）
-python -m gowho.cli moveseq-train --config configs/moveseq.yaml --set run.name=moveseq_ogs30k --set seed=8 \
-    --set train.extra_store=data/processed/ogs --set train.extra_players=all --set train.extra_games_per_epoch=874297 \
-    --set train.feature_cache=data/processed/moveseq_features_x30k.npy
+X30K="--set seed=8 --set train.extra_store=data/processed/ogs --set train.extra_players=all --set train.extra_games_per_epoch=874297 --set train.feature_cache=data/processed/moveseq_features_x30k.npy"
+HD1="--set seed=12 --set train.max_handicap=1 --set train.extra_store=data/processed/ogs --set train.extra_players=6807 --set train.extra_seed=8 --set train.feature_cache=data/processed/moveseq_features_hd1.npy"
 
-# 序列成員 2：hd1（OGS 6,807 人、排除讓子棋）
-python -m gowho.cli moveseq-train --config configs/moveseq.yaml --set run.name=moveseq_ogs_hd1 --set seed=12 \
-    --set train.extra_seed=8 --set train.extra_players=6807 --set train.extra_store=data/processed/ogs \
-    --set train.max_handicap=1 --set train.feature_cache=data/processed/moveseq_features_hd1.npy
+# 0. 下一手預訓練（指令見上方「序列模型」），輸出 runs/moveseq_nextmove_pre/final.pt
 
-# hd1 在每個題組的候選池各微調 300 步（<tag> = pub2、priv2），只評自己的題組；x30k 直接評
-python -m gowho.cli moveseq-train --config configs/moveseq.yaml --set run.name=hd1_<tag>_s300 --set seed=12 \
-    --set train.init_checkpoint=runs/moveseq_ogs_hd1/final.pt --set train.enroll=data/interim/official2/<tag>/candidates.csv \
-    --set train.steps=300 --set train.learning_rate=0.0001 --set train.warmup_steps=200 --set train.lr_schedule=none \
-    --set train.eval_every_epochs=0 --set train.extra_players=6807 --set train.extra_seed=8 \
-    --set train.extra_store=data/processed/ogs --set train.max_handicap=1 \
-    --set train.feature_cache=data/processed/moveseq_features_hd1.npy
-python -m gowho.cli moveseq-eval --config configs/moveseq.yaml --set run.name=hd1_<tag>_s300 \
-    --set eval.out_dir=data/interim/official2 --set eval.run_on=<tag> --set eval.scores_path=runs/b64_bundle/sub/hd1_enr_<tag>.npz
-python -m gowho.cli moveseq-eval --config configs/moveseq.yaml --set run.name=moveseq_ogs30k \
-    --set eval.out_dir=data/interim/official2 --set eval.run_on=<tag> --set eval.scores_path=runs/b64_bundle/sub/x30k_<tag>.npz
+# 1. 序列成員 B63c：x30k 資料，從下一手預訓練起訓
+python -m gowho.cli moveseq-train --config configs/moveseq.yaml $X30K --set run.name=moveseq_nextmove_arc12     --set train.learning_rate=0.00025 --set train.init_checkpoint=runs/moveseq_nextmove_pre/final.pt
+python -m gowho.cli moveseq-eval --config configs/moveseq.yaml --set run.name=moveseq_nextmove_arc12     --set eval.out_dir=data/interim/official2 --set eval.run_on=<tag>     --set eval.scores_path=runs/moveseq_nextmove_arc12/scores_<tag>.npz     --set eval.embeddings_path=runs/b104_pipeline/games_b63c_<tag>.npz
 
-# 融合與提交檔
-python -m gowho.cli ensemble-submit --config configs/ensemble_b64.yaml
+# 2. 序列成員 B80：hd1 資料，從下一手預訓練起訓（身分頭重新初始化），再在每個題組的候選池各微調 300 步
+python -m gowho.cli moveseq-train --config configs/moveseq.yaml $HD1 --set run.name=moveseq_nextmove_hd1     --set train.learning_rate=0.00025 --set train.init_checkpoint=runs/moveseq_nextmove_pre/final.pt --set train.init_skip_head=true
+python -m gowho.cli moveseq-train --config configs/moveseq.yaml $HD1 --set run.name=b80_hd1_<tag>_s300     --set train.init_checkpoint=runs/moveseq_nextmove_hd1/final.pt --set train.enroll=data/interim/official2/<tag>/candidates.csv     --set train.steps=300 --set train.learning_rate=0.0001 --set train.warmup_steps=200 --set train.lr_schedule=none     --set train.eval_every_epochs=0
+python -m gowho.cli moveseq-eval --config configs/moveseq.yaml --set run.name=b80_hd1_<tag>_s300     --set eval.out_dir=data/interim/official2 --set eval.run_on=<tag>     --set eval.scores_path=runs/b80_hd1_<tag>_s300/scores_<tag>.npz     --set eval.embeddings_path=runs/b104_pipeline/games_b80enr_<tag>.npz
+
+# 3. 重排器 rerank_b63c（B63c 當編碼器），在混合分數的前 20 名打分
+python -m gowho.cli rerank-train --config configs/rerank.yaml --set run.name=rerank_b63c     --set rerank.encoder=runs/moveseq_nextmove_arc12/final.pt --set train.steps=60000 --set train.max_minutes=160
+python -m gowho.cli ensemble-submit --config configs/ensemble_b104.yaml --set ensemble.rerank.weight=0     --set ensemble.local_rerank.weight=0 --set ensemble.submit.out=runs/b104_pipeline/no_rerank.csv   # 只為了存 ens_<tag>.npz
+python -m gowho.cli rerank-score --config configs/rerank.yaml --set run.name=rerank_b63c     --set rerank.encoder=runs/moveseq_nextmove_arc12/final.pt --set train.checkpoint=runs/rerank_b63c/final.pt     --set eval.out_dir=data/interim/official2 --set eval.run_on=<tag>     --set eval.base_scores=runs/b104_pipeline/ens_<tag>.npz --set eval.scores_path=runs/b104_pipeline/rerank_<tag>.npz
+
+# 4. 融合、兩格 Sinkhorn、前 5 名 LR 重排 → 提交檔
+python -m gowho.cli ensemble-submit --config configs/ensemble_b104.yaml
 ```
 
-- 序列模型 12 epoch 各約 6 小時（3070 Ti）；微調 300 步只要幾分鐘
-- 模擬集用同樣做法（hd1 改在 val 的候選池微調），`ensemble-eval` 換成模擬集的分數檔，應得 val 0.8281：
-  `python -m gowho.cli ensemble-eval --config configs/ensemble_b64.yaml --set "ensemble.seq_files=[runs/moveseq_ogs30k/scores_v2big.npz, runs/b57_hd1_val_s300/scores_v2big.npz]" --set ensemble.rerank.file=runs/rerank_full_ogs/rerank_val.npz`
-- 重排器：`rerank-train --config configs/rerank.yaml --set rerank.encoder=runs/moveseq_ogs/final.pt --set train.steps=60000`，再用 `rerank-score --set eval.base_scores=<前一版 ensemble 分數>` 對每個題組存前 20 名的分數
+- CNN 成員（`configs/ensemble_b104.yaml` 的 `cnn_groups`）只用來定分數尺度（`seq_weight` 1.0），沿用已存好的 embedding
+- 序列模型 12 epoch 各約 6 小時（3070 Ti）；微調 300 步、打分、LR 重排都只要幾分鐘
+- 第一輪測試題（pub_、priv_）不在 `ensemble.submit.sets`，從 `ensemble.submit.base` 帶入（見 [results.md](results.md#目前最佳2026-11-22)）
+- 用已存的重排器分數與逐盤 embedding 跑第 4 步，新題 800 列和 results.md 列的提交檔逐列相同（2026-11-22 檢查）
 
 ## 打分實驗台（CPU 可跑）
 
