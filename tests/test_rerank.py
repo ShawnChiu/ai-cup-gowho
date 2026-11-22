@@ -221,6 +221,21 @@ def test_train_then_rerank_a_mock_set(cfg, tmp_path):
     with pytest.raises(ValueError, match="do not match"):
         rerank_scores(encoder, reranker, games, base[:1], top_k=2)
 
+    # Token limits above every set's length keep all tokens: same scores as no limit.
+    roomy = rerank_scores(
+        encoder, reranker, games, base, top_k=2, query_tokens=10_000, gallery_tokens=10_000
+    )
+    np.testing.assert_allclose(roomy, scores, rtol=1e-5, atol=1e-6, equal_nan=True)
+    # Tight limits draw subsets: reproducible for a seed, reranks the same cells.
+    tight = dict(top_k=2, query_tokens=3, gallery_tokens=5, token_draws=3)
+    a = rerank_scores(encoder, reranker, games, base, token_seed=1, **tight)
+    b = rerank_scores(encoder, reranker, games, base, token_seed=1, **tight)
+    np.testing.assert_array_equal(a, b)
+    assert np.array_equal(np.isnan(a), np.isnan(scores))
+    assert not np.allclose(a, scores, equal_nan=True)
+    with pytest.raises(ValueError, match="token_draws"):
+        rerank_scores(encoder, reranker, games, base, top_k=2, query_tokens=3, token_draws=0)
+
 
 def test_select_rows_filters_handicap_and_caps_games():
 

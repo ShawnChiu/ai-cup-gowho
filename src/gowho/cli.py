@@ -883,6 +883,10 @@ def cmd_rerank_score(cfg) -> None:
         base,
         top_k=cfg.dotted("eval.top_k", 20),
         batch_size=cfg.dotted("eval.embedding_batch_size", 128),
+        query_tokens=cfg.dotted("eval.query_tokens", None),
+        gallery_tokens=cfg.dotted("eval.gallery_tokens", None),
+        token_draws=cfg.dotted("eval.token_draws", 1),
+        token_seed=cfg.dotted("eval.token_seed", 0),
     )
     out = cfg.get_path("eval.scores_path")
     out.parent.mkdir(parents=True, exist_ok=True)

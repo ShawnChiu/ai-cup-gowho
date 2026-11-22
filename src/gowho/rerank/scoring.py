@@ -36,10 +36,18 @@ def rerank_scores(
     top_k: int = 20,
     batch_size: int = 128,
     amp: bool = True,
+    query_tokens: int | None = None,
+    gallery_tokens: int | None = None,
+    token_draws: int = 1,
+    token_seed: int = 0,
 ) -> np.ndarray:
     """Reranker scores for each question's ``top_k`` columns of ``base``; NaN elsewhere.
 
     ``base`` must be laid out like ``games`` (questions x sorted candidate ids).
+    With ``query_tokens`` / ``gallery_tokens`` each set keeps a random subset of
+    that many tokens, as in training, and the score is the mean of
+    ``token_draws`` such draws (seeded by ``token_seed``). Both ``None`` (the
+    default) uses every token, and the draw settings are ignored.
     """
     n_q, n_c = len(games.question_ids), len(games.candidate_ids)
     if base.shape != (n_q, n_c):
@@ -64,13 +72,22 @@ def rerank_scores(
     columns = top_k_candidates(base, top_k)
     out = np.full((n_q, n_c), np.nan, dtype=np.float32)
     use_amp = amp and device.type == "cuda"
+    subsample = query_tokens is not None or gallery_tokens is not None
+    if subsample and token_draws < 1:
+        raise ValueError(f"token_draws must be >= 1, got {token_draws}")
+    generator = torch.Generator().manual_seed(token_seed) if subsample else None
+    draws = token_draws if subsample else 1
     for i in range(n_q):
-        q, q_mask = pad_tokens([queries[i].to(device)])
-        g, g_mask = pad_tokens([gallery[c].to(device) for c in columns[i]])
-        with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
-            out[i, columns[i]] = (
-                reranker.grid(q.float(), q_mask, g.float(), g_mask)[0].cpu().numpy()
-            )
+        q_set = [queries[i].to(device)]
+        g_sets = [gallery[c].to(device) for c in columns[i]]
+        total = None
+        for _ in range(draws):
+            q, q_mask = pad_tokens(q_set, query_tokens, generator)
+            g, g_mask = pad_tokens(g_sets, gallery_tokens, generator)
+            with torch.autocast("cuda", dtype=torch.bfloat16, enabled=use_amp):
+                grid = reranker.grid(q.float(), q_mask, g.float(), g_mask)[0].float().cpu().numpy()
+            total = grid if total is None else total + grid
+        out[i, columns[i]] = total / draws if draws > 1 else total
     return out
 
 
