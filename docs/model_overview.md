@@ -120,5 +120,7 @@
 | 一個 epoch | 15 分鐘 | 92 分鐘 |
 | 訓練 | batch 128、AdamW 5e-4、weight decay 0.01、12 epoch | batch 24、AdamW 3e-4、20 epoch |
 
+可以先做下一手預訓練（`train.objective=nextmove`）：同一個 Transformer 改用因果遮罩，每一手的輸出接 LayerNorm＋線性層預測下一手的落點（361 類 cross entropy，雙方的手都預測），不用身分標籤。之後用 `train.init_checkpoint` 加 `train.init_skip_head=true` 載入編碼器、身分頭重新初始化，再照一般的 ArcFace 訓練；用法見 [commands.md](commands.md#序列模型moveseq)。
+
 真實盤面特徵由 [features.py](../src/gowho/moveseq/features.py) 用 numba 把每盤棋重播一次算出，每手壓成 1～2 個 int64；一百萬盤約 2～4 分鐘，算完存檔重複使用。
 
