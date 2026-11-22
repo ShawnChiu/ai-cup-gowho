@@ -29,6 +29,7 @@ from gowho.moveseq.training import (  # noqa: E402
 )
 from gowho.sgf import moves_to_sgf  # noqa: E402
 from gowho.utils.config import Config  # noqa: E402
+from gowho.utils.seed import seed_everything  # noqa: E402
 
 N_GAMES = 6
 N_MOVES = 40
@@ -535,6 +536,28 @@ def test_train_with_weight_average_saves_the_average(cfg):
     assert not torch.equal(plain.identity_head.weight, averaged.identity_head.weight)
     embeddings = encode_sgfs(averaged, [moves_to_sgf(_spread_game(0))], ["B"])
     assert np.isfinite(embeddings).all()
+
+
+def test_resume_dir_carries_on_where_the_run_stopped(cfg, tmp_path):
+    cfg["train"]["epochs"] = 3
+    cfg["train"]["ema_decay"] = 0.9
+
+    def train():
+        seed_everything(0)  # as the CLI does: the model's initialisation and dropout
+        return torch.load(train_moveseq(cfg), weights_only=False)["state"]
+
+    straight = train()
+    cfg["train"]["resume_dir"] = str(tmp_path / "resume")
+    train()  # leaves resume.pt from epoch 2 behind, as a crash in epoch 3 would
+    saved = torch.load(tmp_path / "resume" / "resume.pt", weights_only=False)
+    assert saved["epoch"] == 2
+    resumed = train()
+
+    for name, tensor in straight.items():
+        torch.testing.assert_close(resumed[name], tensor, msg=name)
+    cfg["train"]["epochs"] = 4
+    with pytest.raises(ValueError, match="steps, not"):
+        train_moveseq(cfg)
 
 
 def test_max_handicap_drops_games_above_it(cfg):
