@@ -622,7 +622,25 @@ def _ensemble_scores(cfg, tag: str, eval_only: bool):
     rerank = cfg.dotted("ensemble.rerank.file", None)
     if rerank and float(cfg.dotted("ensemble.rerank.weight", 0.0)):
         scores = mix_rerank(scores, load(rerank), float(cfg.dotted("ensemble.rerank.weight")))
+    weight = float(cfg.dotted("ensemble.rank_prior.weight", 0.0))
+    if weight:
+        scores = scores + weight * scores.std() * _rank_prior_term(cfg, tag, qids, cids)
     return scores, qids, cids, first["nq"]
+
+
+def _rank_prior_term(cfg, tag: str, qids: np.ndarray, cids: np.ndarray) -> np.ndarray:
+    """``ensemble.rank_prior``'s term for file set ``tag``, in the given id order."""
+    from .rankprior import RankPriorModel, pool_term
+
+    model = RankPriorModel.load(cfg.get_path("ensemble.rank_prior.model"))
+    emb = dict(np.load(resolve(cfg.dotted("ensemble.rank_prior.embeddings").format(set=tag))))
+    term = pool_term(emb, model, float(cfg.dotted("ensemble.rank_prior.alpha", 0.5)))
+    e_qids, e_cids = emb["qids"].astype(str), emb["cids"].astype(str)
+    if set(e_qids) != set(qids) or set(e_cids) != set(cids):
+        raise SystemExit(f"{tag}: rank-prior embeddings cover other questions or candidates")
+    q_pos = {q: i for i, q in enumerate(e_qids)}
+    c_pos = {c: i for i, c in enumerate(e_cids)}
+    return term[np.ix_([q_pos[q] for q in qids], [c_pos[c] for c in cids])]
 
 
 def _second_slot_penalty(cfg) -> float | None:
