@@ -34,6 +34,14 @@ then ``train.steps`` steps long, and ``train.enroll_batch`` games of every batch
 come from the gallery (candidates drawn uniformly), the rest from the usual
 training games. A model tuned on one pool must only answer that pool.
 
+``train.pseudo_labels`` (an ``.npz`` with ``rows`` and ``player_idx``) trains the
+*opponent* side of training games as known players: each listed game of the
+training store joins the training set a second time with its colour flipped and
+the listed player's class as target. Only training games (not the holdout) and
+training players are used, and a label equal to the game's owner is dropped. The
+games are added on top, so lower ``train.extra_games_per_epoch`` by as many to
+keep the steps of an epoch.
+
 ``train.init_skip_head`` loads ``train.init_checkpoint`` without its ArcFace
 head, which then starts fresh: the way to start from a checkpoint trained on
 other players, e.g. a ``train.objective=nextmove`` one, whose head was never
@@ -143,6 +151,32 @@ def extra_games(cfg, first_class: int, seed: int) -> ExtraGames | None:
     classes[chosen] = first_class + np.arange(len(chosen))
     rows = np.flatnonzero((classes[player] >= 0) & within_handicap(cfg, store))
     return ExtraGames(store, rows, classes[player[rows]], len(chosen))
+
+
+def pseudo_labels(
+    cfg, player: np.ndarray, classes: np.ndarray, rows: np.ndarray
+) -> tuple[np.ndarray, np.ndarray] | None:
+    """``train.pseudo_labels`` as positions into ``rows`` and target classes, or None.
+
+    Entries whose game is not in ``rows`` (held out, other splits), whose label
+    is no training class, or whose label is the game's own player are dropped.
+    """
+    if cfg.dotted("train.pseudo_labels", None) is None:
+        return None
+    with np.load(cfg.get_path("train.pseudo_labels")) as z:
+        game_rows = z["rows"].astype(np.int64)
+        labels = z["player_idx"].astype(np.int64)
+    if game_rows.shape != labels.shape:
+        raise ValueError("train.pseudo_labels needs rows and player_idx of the same length")
+    order = np.argsort(rows)
+    found = np.searchsorted(rows, game_rows, sorter=order)
+    pos = order[np.minimum(found, len(rows) - 1)]
+    known = (labels >= 0) & (labels < len(classes))
+    target = np.full(len(labels), -1, dtype=np.int64)
+    target[known] = classes[labels[known]]
+    keep = (rows[pos] == game_rows) & (target >= 0)
+    keep[keep] = labels[keep] != player[game_rows[keep]]
+    return pos[keep], target[keep]
 
 
 def within_handicap(cfg, store: GameStore) -> np.ndarray:
@@ -439,7 +473,20 @@ def train_moveseq(cfg) -> Path:
 
     is_black, is_handicap = colour_and_handicap(store)
     sources = [(store, rows, is_black[rows], is_handicap[rows], classes[player[rows]])]
-    n_own = len(rows)
+    pseudo = pseudo_labels(cfg, player, classes, rows)
+    if pseudo is not None:
+        pseudo_rows = rows[pseudo[0]]
+        # The opponent's side: same moves, colour flipped (the features ignore colour).
+        sources.append(
+            (store, pseudo_rows, ~is_black[pseudo_rows], is_handicap[pseudo_rows], pseudo[1])
+        )
+        log.info(
+            "pseudo labels: the opponent side of %d training games, as %d players, from %s",
+            len(pseudo_rows),
+            len(np.unique(pseudo[1])),
+            cfg.get_path("train.pseudo_labels"),
+        )
+    n_own = sum(len(source[1]) for source in sources)
     pick = None
     if extra is not None:
         extra_black, extra_handicap = colour_and_handicap(extra.store)
@@ -470,6 +517,8 @@ def train_moveseq(cfg) -> Path:
         # Into host memory: a batch gathers 128 random games, and page faults on a
         # memmap would stall the GPU.
         parts = [np.ascontiguousarray(cached[: len(rows)])]
+        if pseudo is not None:
+            parts.append(parts[0][pseudo[0]])
         if extra is not None:
             extra_cache = None if cache is None else extra.store.root / cache.name
             extra_features = store_features(

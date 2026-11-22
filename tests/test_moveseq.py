@@ -24,6 +24,7 @@ from gowho.moveseq.training import (  # noqa: E402
     extra_games,
     next_move_logits,
     prototype_loss,
+    pseudo_labels,
     train_moveseq,
     within_handicap,
 )
@@ -735,3 +736,20 @@ def test_next_move_pretraining_rejects_d4(cfg):
     cfg["train"]["objective"] = "both"
     with pytest.raises(ValueError, match="arcface or nextmove"):
         train_moveseq(cfg)
+
+
+def test_pseudo_labels_keep_training_games_of_known_players(cfg, tmp_path):
+    path = tmp_path / "pseudo.npz"
+    # Store player of games 0..5 is g % 2; game 99 does not exist.
+    np.savez(path, rows=[0, 1, 2, 3, 4, 99], player_idx=[1, 0, 0, 5, 1, 0])
+    cfg["train"]["pseudo_labels"] = str(path)
+    player = np.array([0, 1, 0, 1, 0, 1])
+    classes = np.array([0, 1])
+    rows = np.array([4, 0, 1, 2, 3])  # game 5 held out; unsorted on purpose
+    pos, target = pseudo_labels(cfg, player, classes, rows)
+    # Game 2 is labelled as its owner, label 5 is no class, game 99 is not trained on.
+    assert rows[pos].tolist() == [0, 1, 4]
+    assert target.tolist() == [1, 0, 1]
+
+    model = load_checkpoint(train_moveseq(cfg), torch.device("cpu"))
+    assert model.identity_head.weight.shape == (2, 16)
