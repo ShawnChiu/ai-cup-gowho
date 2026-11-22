@@ -135,7 +135,8 @@ python -m gowho.cli moveseq-train --config configs/moveseq.yaml --set run.name=<
 - 第一次訓練會把整個訓練集重播一遍算盤面特徵（約 2～4 分鐘），存到 `data/processed/moveseq_features_v<版本>.npy`，之後直接讀
 - 每個 epoch 結束會在 log 印 holdout Top-1 與評分集分數，不需要另外跑 sweep
 - `moveseq-eval` 加 `--set eval.scores_path=<路徑>.npz` 會存下分數矩陣，供 ensemble 用
-- `moveseq-eval` 加 `--set eval.embeddings_path=<路徑>.npz` 另外存逐盤 embedding（gallery 與題目盤，含擁有者、執色、題號），供 `ensemble.local_rerank` 用
+- `moveseq-eval` 加 `--set eval.embeddings_path=<路徑>.npz` 另外存逐盤 embedding（gallery 與題目盤，含擁有者、執色、題號），供 `ensemble.local_rerank` 用；檔案另含每盤是否讓先（`gal_hd1`、`q_hd1`）
+- 再加 `--set eval.opponent_embeddings=true` 會把每盤對手那一方（同一盤換執色）的 embedding 一併存成 `opp_gal`、`opp_q`，供 `ensemble.rank_prior` 用；要同時設 `eval.embeddings_path`
 
 | 設定 | 預設 | 說明 |
 |---|---|---|
@@ -156,6 +157,27 @@ python -m gowho.cli moveseq-train --config configs/moveseq.yaml --set run.name=<
 | `train.feature_cache` | — | 真實盤面特徵的快取檔路徑（檔名會加上特徵版本） |
 | `train.max_handicap` | — | 設成 `1` 排除 HD ≥ 2 的讓子棋 |
 | `train.enroll` | — | 候選池 CSV（格式同評分集的 `candidates.csv`）：從 `train.init_checkpoint` 開始，把每位候選人加成一個 ArcFace 類別，微調 `train.steps` 步。微調過的模型只能回答同一個候選池 |
+
+## 對手錨定段位先驗（rank-prior）
+
+用序列模型的 ArcFace 頭認出訓練棋對手那一方是哪位訓練玩家，對手的段位檔是已知標籤；統計「本人段位 − 對手段位」在互先、讓先執黑、讓先執白三種棋裡的分布（配對核），存成 `ensemble.rank_prior.model` 讀的檔。說明見 [model_overview.md](model_overview.md#推論)。
+
+```bash
+python -m gowho.cli rank-prior --config configs/rank_prior.yaml                                                     # 從頭算：對所有選到的盤重算對手 embedding
+python -m gowho.cli rank-prior --config configs/rank_prior.yaml --set rank_prior.heads=runs/b120_opplabel/heads.npz   # 讀已存的頭輸出，只重算配對核
+```
+
+| 設定 | 預設 | 說明 |
+|---|---|---|
+| `rank_prior.encoder` | — | 序列模型 checkpoint（目前用 B63c） |
+| `rank_prior.class_splits` | `[train]` | 身分頭前面依 `player_idx` 排的類別屬於哪些切分；只用這些玩家的 HD ≤ 1 棋 |
+| `seed`／`train.val_games` | `8`／`2048` | 要和編碼器訓練時相同，才會排除它的 holdout 盤 |
+| `rank_prior.min_confidence` | `0.9` | 對手的頭 softmax 最大值 ≥ 這個值才算進配對核 |
+| `rank_prior.pseudo_count` | `1.0` | 配對核每格加的虛擬次數 |
+| `rank_prior.heads` | — | 讀已存的頭輸出（`a_opp`、`a_opp_rows`，`rank-prior` 輸出檔本身也有），必須涵蓋所有選到的盤 |
+| `rank_prior.limit_games` | — | 只隨機取 N 盤（快速檢查用） |
+| `rank_prior.device`／`batch_size` | `auto`／`512` | 算對手 embedding 的裝置與批次 |
+| `rank_prior.out` | `runs/b126_opprank/rank_prior.npz` | 輸出：頭權重、各類別段位、配對核與次數，另存頭輸出 |
 
 ## 外部棋譜（OGS）
 
@@ -206,7 +228,8 @@ python -m gowho.cli ensemble-submit --config configs/ensemble.yaml --set ensembl
 - 兩格 Sinkhorn：`ensemble.sinkhorn_second_slot`（λ）設了之後，每位候選人可以再接一題，第二格 logit 扣 λ（以 分數/溫度 為單位）；不設就是一格
 - `ensemble.save_scores`：混合後、重排前的分數存到這個路徑（含 `{set}`），給 `rerank-score` 當 `eval.base_scores`
 - 前 5 名 LR 重排：`ensemble.local_rerank.weight`（a，`0` 為關閉）、`c`（logistic regression 的 C，預設 0.03）、`embeddings`（`moveseq-eval` 的 `eval.embeddings_path` 檔，可列多個、各自 L2 後並排）。Sinkhorn 之後，每題用前 5 名的 gallery 逐盤訓 5 類 LR，前 5 名內依 z(分數) + a·z(LR 對數機率和) 重排，人選不變；只在 `ensemble-submit` 生效，提交檔要剛好 5 欄
-- `configs/ensemble_b104.yaml` 是目前最佳，步驟見下一節
+- 段位先驗：`ensemble.rank_prior.model`（`rank-prior` 的輸出）、`embeddings`（`moveseq-eval` 加 `eval.opponent_embeddings=true` 存的檔，含 `{set}`）、`weight`（w，以分數矩陣的標準差為單位，`0` 為關閉）、`alpha`（各盤段位似然相乘前的次方，預設 0.5）。每盤對手的段位分布經配對核推成本人段位的似然，候選人的 gallery 與每題的題目盤各自相乘成段位後驗，在重排器之後、Sinkhorn 之前加上 w·sd·(log Σ P題·P候選 − log Σ P題·π)，π 是池內候選人後驗的平均
+- `configs/ensemble_b126.yaml` 是目前最佳，步驟見下一節
 
 ## 重現目前最佳
 
@@ -221,6 +244,7 @@ HD1="--set seed=12 --set train.max_handicap=1 --set train.extra_store=data/proce
 # 1. 序列成員 B63c：x30k 資料，從下一手預訓練起訓
 python -m gowho.cli moveseq-train --config configs/moveseq.yaml $X30K --set run.name=moveseq_nextmove_arc12     --set train.learning_rate=0.00025 --set train.init_checkpoint=runs/moveseq_nextmove_pre/final.pt
 python -m gowho.cli moveseq-eval --config configs/moveseq.yaml --set run.name=moveseq_nextmove_arc12     --set eval.out_dir=data/interim/official2 --set eval.run_on=<tag>     --set eval.scores_path=runs/moveseq_nextmove_arc12/scores_<tag>.npz     --set eval.embeddings_path=runs/b104_pipeline/games_b63c_<tag>.npz
+python -m gowho.cli moveseq-eval --config configs/moveseq.yaml --set run.name=moveseq_nextmove_arc12     --set eval.out_dir=data/interim/official2 --set eval.run_on=<tag>     --set eval.embeddings_path=runs/b126_pipeline/opp_b63c_<tag>.npz --set eval.opponent_embeddings=true
 
 # 2. 序列成員 B80：hd1 資料，從下一手預訓練起訓（身分頭重新初始化），再在每個題組的候選池各微調 300 步
 python -m gowho.cli moveseq-train --config configs/moveseq.yaml $HD1 --set run.name=moveseq_nextmove_hd1     --set train.learning_rate=0.00025 --set train.init_checkpoint=runs/moveseq_nextmove_pre/final.pt --set train.init_skip_head=true
@@ -232,14 +256,18 @@ python -m gowho.cli rerank-train --config configs/rerank.yaml --set run.name=rer
 python -m gowho.cli ensemble-submit --config configs/ensemble_b104.yaml --set ensemble.rerank.weight=0     --set ensemble.local_rerank.weight=0 --set ensemble.submit.out=runs/b104_pipeline/no_rerank.csv   # 只為了存 ens_<tag>.npz
 python -m gowho.cli rerank-score --config configs/rerank.yaml --set run.name=rerank_b63c     --set rerank.encoder=runs/moveseq_nextmove_arc12/final.pt --set train.checkpoint=runs/rerank_b63c/final.pt     --set eval.out_dir=data/interim/official2 --set eval.run_on=<tag>     --set eval.base_scores=runs/b104_pipeline/ens_<tag>.npz --set eval.scores_path=runs/b104_pipeline/rerank_<tag>.npz
 
-# 4. 融合、兩格 Sinkhorn、前 5 名 LR 重排 → 提交檔
-python -m gowho.cli ensemble-submit --config configs/ensemble_b104.yaml
+# 4. 對手錨定段位先驗的配對核（用 B63c 認對手）
+python -m gowho.cli rank-prior --config configs/rank_prior.yaml
+
+# 5. 融合、段位先驗、兩格 Sinkhorn、前 5 名 LR 重排 → 提交檔
+python -m gowho.cli ensemble-submit --config configs/ensemble_b126.yaml
 ```
 
-- CNN 成員（`configs/ensemble_b104.yaml` 的 `cnn_groups`）只用來定分數尺度（`seq_weight` 1.0），沿用已存好的 embedding
+- CNN 成員（`configs/ensemble_b126.yaml` 的 `cnn_groups`）只用來定分數尺度（`seq_weight` 1.0），沿用已存好的 embedding
 - 序列模型 12 epoch 各約 6 小時（3070 Ti）；微調 300 步、打分、LR 重排都只要幾分鐘
 - 第一輪測試題（pub_、priv_）不在 `ensemble.submit.sets`，從 `ensemble.submit.base` 帶入（見 [results.md](results.md#目前最佳2026-11-22)）
-- 用已存的重排器分數與逐盤 embedding 跑第 4 步，新題 800 列和 results.md 列的提交檔逐列相同（2026-11-22 檢查）
+- 第 3 步用 `ensemble_b104.yaml` 存 `ens_<tag>.npz`：段位先驗加在存檔之後，兩份設定存的檔相同
+- `rank-prior` 讀 B120 存的頭輸出（`--set rank_prior.heads=runs/b120_opplabel/heads.npz`）時，選到的 835,384 盤、配對核與頭權重和研究時的結果逐位元相同；用已存的重排器分數、逐盤 embedding 與對手 embedding 跑第 5 步，1,600 列和 results.md 列的提交檔逐列相同（2026-11-22 檢查）
 
 ## 打分實驗台（CPU 可跑）
 
