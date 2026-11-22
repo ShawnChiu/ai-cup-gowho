@@ -354,11 +354,19 @@ def cmd_moveseq_eval(cfg) -> None:
     )
     scores = games.scores_of(gallery, queries, **backend_kwargs(cfg))
     log.info("move-sequence evaluation [%s split]\n%s", split, games.result(scores))
+    with_opponents = bool(cfg.dotted("eval.opponent_embeddings", False))
+    if with_opponents and cfg.dotted("eval.embeddings_path", None) is None:
+        raise SystemExit("eval.opponent_embeddings needs eval.embeddings_path")
     if cfg.dotted("eval.embeddings_path", None) is not None:
+        opponents = None
+        if with_opponents:
+            opponents = games.embed_opponents(
+                model, batch_size=cfg.dotted("eval.embedding_batch_size", 256)
+            )
         out = cfg.get_path("eval.embeddings_path")
         out.parent.mkdir(parents=True, exist_ok=True)
-        games.save_embeddings(out, gallery, queries)
-        log.info("per-game embeddings written to %s", out)
+        games.save_embeddings(out, gallery, queries, opponents)
+        log.info("per-game embeddings%s written to %s", " (with opponents)" * with_opponents, out)
     if cfg.dotted("eval.scores_path", None) is not None:
         out = cfg.get_path("eval.scores_path")
         out.parent.mkdir(parents=True, exist_ok=True)

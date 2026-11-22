@@ -237,6 +237,18 @@ def test_eval_games_embeddings_reproduce_scores_and_save_layout(tmp_path):
     assert saved["gal_black"].tolist() == [True, False, True, False]
     assert saved["q_question"].tolist() == [0, 1, 1]
     assert saved["cids"].tolist() == ["a", "b"]
+    assert saved["gal_hd1"].tolist() == [False] * 4
+    assert "opp_gal" not in saved
+
+    # the opponent side is the same games embedded from the other colour
+    opp_gallery, opp_queries = games.embed_opponents(model, batch_size=2)
+    flipped = GameBatch.from_sgfs([sgfs[r] for r in [0, 1, 2, 3]], ["W", "B", "W", "B"], 1, 48)
+    np.testing.assert_allclose(opp_gallery, flipped.embed(model, batch_size=2), atol=1e-6)
+    assert not np.allclose(opp_gallery, gallery)
+    games.save_embeddings(tmp_path / "opp.npz", gallery, queries, (opp_gallery, opp_queries))
+    saved = np.load(tmp_path / "opp.npz")
+    np.testing.assert_array_equal(saved["opp_q"], opp_queries)
+    assert saved["q_hd1"].shape == (3,)
 
 
 @pytest.fixture

@@ -7,7 +7,7 @@ and it does not depend on the weights, so :class:`EvalGames` does it once and
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 import pandas as pd
@@ -43,6 +43,10 @@ class GameBatch:
 
     def embed(self, model: MoveSequenceModel, **kwargs) -> np.ndarray:
         return embed_games(model, self.moves, self.black, self.handicap, self.features, **kwargs)
+
+    def opponent(self) -> GameBatch:
+        """The same games from the other seat (colour flipped); the features do not depend on it."""
+        return replace(self, black=~self.black)
 
 
 def prototype_scores(
@@ -127,6 +131,13 @@ class EvalGames:
         """Per-game embeddings of the gallery and the question games."""
         return self.gallery.embed(model, **kwargs), self.queries.embed(model, **kwargs)
 
+    def embed_opponents(self, model: MoveSequenceModel, **kwargs) -> tuple[np.ndarray, np.ndarray]:
+        """Like :meth:`embed` for the other side of every game: what ``ensemble.rank_prior`` reads."""
+        return (
+            self.gallery.opponent().embed(model, **kwargs),
+            self.queries.opponent().embed(model, **kwargs),
+        )
+
     def scores_of(self, gallery: np.ndarray, queries: np.ndarray, **backend) -> np.ndarray:
         """Score matrix from embeddings returned by :meth:`embed`."""
         return prototype_scores(
@@ -140,18 +151,34 @@ class EvalGames:
             **backend,
         )
 
-    def save_embeddings(self, path, gallery: np.ndarray, queries: np.ndarray) -> None:
-        """Save per-game embeddings with the layout ``ensemble.local_rerank`` reads."""
+    def save_embeddings(
+        self,
+        path,
+        gallery: np.ndarray,
+        queries: np.ndarray,
+        opponents: tuple[np.ndarray, np.ndarray] | None = None,
+    ) -> None:
+        """Save per-game embeddings with the layout ``ensemble.local_rerank`` reads.
+
+        ``opponents`` (from :meth:`embed_opponents`) adds ``opp_gal`` and
+        ``opp_q`` for ``ensemble.rank_prior``.
+        """
+        extra = {}
+        if opponents is not None:
+            extra = {"opp_gal": opponents[0], "opp_q": opponents[1]}
         np.savez(
             path,
             fwd_gal=gallery,
             fwd_q=queries,
             gal_owner=self.gallery_owner,
             gal_black=self.gallery.black,
+            gal_hd1=self.gallery.handicap,
             q_question=self.query_question,
             q_black=self.queries.black,
+            q_hd1=self.queries.handicap,
             qids=self.question_ids.astype(str),
             cids=self.candidate_ids.astype(str),
+            **extra,
         )
 
     def result(self, scores: np.ndarray) -> EvalResult:
