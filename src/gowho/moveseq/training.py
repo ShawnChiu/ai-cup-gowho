@@ -700,9 +700,58 @@ def train_moveseq(cfg) -> Path:
             np.take(extra_features, pick, axis=0, out=features_np[n_own:], mode="clip")
 
     step = 0
+    first_epoch = 1
+    resume_path = None
+    if cfg.dotted("train.resume_dir", None) is not None:
+        if next_head is not None or sampler is not None:
+            raise ValueError("train.resume_dir supports neither nextmove nor train.proto")
+        resume_path = cfg.get_path("train.resume_dir") / "resume.pt"
+        if resume_path.exists():
+            saved = torch.load(resume_path, map_location="cpu", weights_only=False)
+            if saved["total_steps"] != total_steps:
+                raise ValueError(
+                    f"{resume_path} was written for {saved['total_steps']} steps, not {total_steps}"
+                )
+            model.load_state_dict(saved["model"])
+            optimizer.load_state_dict(saved["optimizer"])
+            scheduler.load_state_dict(saved["scheduler"])
+            if average is not None:
+                average.model.load_state_dict(saved["average"])
+                average.updates = saved["average_updates"]
+            generator.set_state(saved["generator"])
+            torch.set_rng_state(saved["cpu_rng"])
+            if device.type == "cuda" and saved.get("cuda_rng") is not None:
+                torch.cuda.set_rng_state(saved["cuda_rng"], device)
+            if subset_rng is not None:
+                subset_rng.bit_generator.state = saved["subset_rng"]
+            step, first_epoch = saved["step"], saved["epoch"] + 1
+            log.info("resuming from %s after epoch %d (step %d)", resume_path, saved["epoch"], step)
+
+    def save_resume(epoch: int) -> None:
+        """Write everything needed to carry on after ``epoch``, atomically."""
+        payload = {
+            "epoch": epoch,
+            "step": step,
+            "total_steps": total_steps,
+            "model": model.state_dict(),
+            "optimizer": optimizer.state_dict(),
+            "scheduler": scheduler.state_dict(),
+            "average": None if average is None else average.model.state_dict(),
+            "average_updates": None if average is None else average.updates,
+            "generator": generator.get_state(),
+            "cpu_rng": torch.get_rng_state(),
+            "cuda_rng": torch.cuda.get_rng_state(device) if device.type == "cuda" else None,
+            "subset_rng": None if subset_rng is None else subset_rng.bit_generator.state,
+        }
+        resume_path.parent.mkdir(parents=True, exist_ok=True)
+        partial = resume_path.with_suffix(".tmp")
+        torch.save(payload, partial)
+        partial.replace(resume_path)
+
     run_started = time.time()
     next_check, accuracies, stop = every_hours, [], False
-    for epoch in range(1, epochs + 1):
+    epoch = first_epoch - 1
+    for epoch in range(first_epoch, epochs + 1):
         if subset_rng is not None and epoch > 1:
             started = time.time()
             redraw_extra()
@@ -831,6 +880,8 @@ def train_moveseq(cfg) -> Path:
         log.info(line)
         if checkpoint_every and epoch % checkpoint_every == 0 and epoch != epochs:
             save_checkpoint(checkpoint_dir / f"epoch_{epoch:03d}.pt", scored, {"epoch": epoch})
+        if resume_path is not None and epoch != epochs:
+            save_resume(epoch)
 
     out = cfg.get_path("train.checkpoint", "runs/moveseq/final.pt")
     final = model if average is None else average.model
