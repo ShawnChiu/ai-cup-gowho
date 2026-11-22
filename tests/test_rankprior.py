@@ -1,0 +1,224 @@
+"""Opponent-anchored rank prior: kernel, posteriors, the pool term and the rank-prior command."""
+
+import numpy as np
+import pandas as pd
+import pytest
+import yaml
+
+from gowho.data import RANKS
+from gowho.rankprior import (
+    RankPriorModel,
+    build_kernel,
+    game_likelihood,
+    game_type,
+    opponent_rank_distribution,
+    pool_term,
+    rank_posteriors,
+    rank_prior_term,
+)
+
+N = 5
+
+
+def test_game_type_rows():
+    assert game_type([False, False, True, True], [True, False, True, False]).tolist() == [
+        0,
+        0,
+        1,
+        2,
+    ]
+
+
+def test_build_kernel_counts_and_normalises():
+    player = np.array([2, 2, 1, 3])
+    opponent = np.array([2, 1, 2, 2])
+    hd1 = np.array([False, False, True, True])
+    black = np.array([True, False, True, False])
+    counts, kernel = build_kernel(player, opponent, hd1, black, n_ranks=N, pseudo_count=0.5)
+    assert counts.shape == kernel.shape == (3, 2 * N - 1)
+    centre = N - 1
+    assert counts[0, centre] == 1 and counts[0, centre + 1] == 1
+    assert counts[1, centre - 1] == 1 and counts[2, centre + 1] == 1
+    assert counts.sum() == 4
+    np.testing.assert_allclose(kernel.sum(axis=1), 1)
+    np.testing.assert_allclose(kernel[0], (counts[0] + 0.5) / (counts[0].sum() + 0.5 * (2 * N - 1)))
+    with pytest.raises(ValueError):
+        build_kernel(np.array([N]), np.array([0]), [False], [True], n_ranks=N)
+
+
+def _peaked_kernel(n=N):
+    """Even games between equals, HD1 black one level below the opponent, white one above."""
+    kernel = np.full((3, 2 * n - 1), 1e-3)
+    kernel[0, n - 1] = kernel[1, n - 2] = kernel[2, n] = 1.0
+    return kernel / kernel.sum(axis=1, keepdims=True)
+
+
+def test_game_likelihood_shifts_by_game_type():
+    dist = np.eye(N)[[2, 2, 2]]
+    likelihood = game_likelihood(dist, [False, True, True], [True, True, False], _peaked_kernel())
+    assert likelihood.argmax(axis=1).tolist() == [2, 1, 3]
+
+
+def test_rank_posteriors_multiply_games_and_alpha_flattens():
+    likelihood = np.array([[0.6, 0.4], [0.6, 0.4], [0.1, 0.9]])
+    sharp = rank_posteriors(likelihood, [0, 0, 1], 2, alpha=1.0)
+    np.testing.assert_allclose(sharp[0], np.array([0.36, 0.16]) / 0.52)
+    np.testing.assert_allclose(sharp.sum(axis=1), 1)
+    flat = rank_posteriors(likelihood, [0, 0, 1], 2, alpha=0.5)
+    np.testing.assert_allclose(flat[0], [0.6, 0.4])
+
+
+def test_rank_prior_term_is_zero_when_candidates_agree():
+    question = np.array([[0.7, 0.2, 0.1], [0.1, 0.1, 0.8]])
+    same = np.tile([0.2, 0.5, 0.3], (4, 1))
+    np.testing.assert_allclose(rank_prior_term(question, same), 0, atol=1e-9)
+    candidates = np.eye(3)[[0, 2]] * 0.9 + 0.05
+    term = rank_prior_term(question, candidates)
+    assert term.argmax(axis=1).tolist() == [0, 1]
+
+
+def test_opponent_rank_distribution_sums_the_head_by_rank():
+    head = np.eye(4)
+    class_rank = np.array([0, 0, 1, 2])
+    dist, confidence = opponent_rank_distribution(
+        np.array([[5.0, 0, 0, 0], [0, 0, 0, 1.0]]), head, class_rank, scale=32, n_ranks=3, batch=1
+    )
+    np.testing.assert_allclose(dist.sum(axis=1), 1)
+    assert dist.argmax(axis=1).tolist() == [0, 2]
+    assert (confidence > 0.99).all()
+
+
+def _model(n_ranks=N):
+    # four classes on the axes; their ranks
+    return RankPriorModel(
+        head=np.eye(4),
+        class_rank=np.array([0, 1, 3, 4]),
+        scale=32.0,
+        kernel=_peaked_kernel(n_ranks),
+        counts=np.zeros((3, 2 * n_ranks - 1)),
+        min_confidence=0.9,
+    )
+
+
+def _pool():
+    """Two candidates: one who plays rank-0 opponents, one who plays rank-4 opponents."""
+    axis = np.eye(4)
+    return {
+        "opp_gal": axis[[0, 0, 0, 3, 3, 3]],
+        "opp_q": axis[[3, 3, 0]],
+        "gal_owner": np.array([0, 0, 0, 1, 1, 1]),
+        "gal_black": np.array([True, False, True, False, True, False]),
+        "gal_hd1": np.zeros(6, bool),
+        "q_question": np.array([0, 0, 1]),
+        "q_black": np.array([True, False, True]),
+        "q_hd1": np.zeros(3, bool),
+        "qids": np.array(["q0", "q1"]),
+        "cids": np.array(["low", "high"]),
+    }
+
+
+def test_pool_term_prefers_the_candidate_of_the_same_rank(tmp_path):
+    model = _model()
+    model.save(tmp_path / "model.npz", extra=np.zeros(1))
+    loaded = RankPriorModel.load(tmp_path / "model.npz")
+    assert loaded.n_ranks == N
+    term = pool_term(_pool(), loaded, alpha=0.5)
+    assert term.shape == (2, 2)
+    assert term.argmax(axis=1).tolist() == [1, 0]
+    with pytest.raises(ValueError, match="opponent_embeddings"):
+        pool_term({k: v for k, v in _pool().items() if k != "opp_q"}, loaded, 0.5)
+
+
+torch = pytest.importorskip("torch")
+
+N_MOVES = 40
+SMALL = {"dim": 16, "layers": 1, "heads": 4, "ffn": 32, "dropout": 0.0}
+
+
+@pytest.fixture
+def store_cfg(tmp_path):
+    """Two training players (1D and 3D) and one external player, eight games each."""
+    from gowho.moveseq.inference import save_checkpoint
+    from gowho.moveseq.model import MoveSequenceModel
+
+    n_games = 24
+    root = tmp_path / "store"
+    root.mkdir()
+    games = [((np.arange(N_MOVES) * 7 + g) % 361).astype(np.uint16) for g in range(n_games)]
+    np.concatenate(games).tofile(root / "moves.u16")
+    (np.arange(n_games + 1, dtype=np.int64) * N_MOVES).tofile(root / "offsets.i64")
+    player = np.arange(n_games) % 3
+    ranks = np.array(["1D", "3D", "5D"])[player]
+    pd.DataFrame(
+        {
+            "player_id": [f"p{p}" for p in player],
+            "game_id": [f"g{g}" for g in range(n_games)],
+            "rank": ranks,
+            "color": ["B" if g % 2 == 0 else "W" for g in range(n_games)],
+            "n_moves": [N_MOVES] * n_games,
+            "player_idx": player,
+            "rank_idx": [RANKS.index(r) for r in ranks],
+            "hd": [g % 4 // 2 + (g % 12 == 11) for g in range(n_games)],
+        }
+    ).to_parquet(root / "meta.parquet", index=False)
+    pd.DataFrame(
+        {"player_idx": [0, 1, 2], "split": ["train", "train", "val"], "is_candidate": [False] * 3}
+    ).to_csv(tmp_path / "splits.csv", index=False)
+    torch.manual_seed(0)
+    model = MoveSequenceModel(3, exact_features=1, **SMALL).eval()
+    save_checkpoint(tmp_path / "enc.pt", model)
+    cfg = {
+        "seed": 0,
+        "data": {"store_dir": str(root)},
+        "split": {"path": str(tmp_path / "splits.csv")},
+        "train": {"val_games": 2, "amp": False},
+        "rank_prior": {
+            "encoder": str(tmp_path / "enc.pt"),
+            "device": "cpu",
+            "min_confidence": 0.0,
+            "batch_size": 4,
+            "out": str(tmp_path / "out" / "rank_prior.npz"),
+        },
+    }
+    return tmp_path, cfg
+
+
+def _run(tmp_path, cfg):
+    from gowho.cli import main
+
+    path = tmp_path / "rank_prior.yaml"
+    path.write_text(yaml.safe_dump(cfg), encoding="utf-8")
+    assert main(["rank-prior", "--config", str(path)]) == 0
+    return np.load(cfg["rank_prior"]["out"])
+
+
+def test_rank_prior_command_fits_a_kernel_on_training_players(store_cfg):
+    tmp_path, cfg = store_cfg
+    saved = _run(tmp_path, cfg)
+    rows = saved["a_opp_rows"]
+    meta = pd.read_parquet(tmp_path / "store" / "meta.parquet")
+    # only the two training players' HD <= 1 games, minus the two holdout games
+    assert set(meta.loc[rows, "player_idx"]) <= {0, 1}
+    assert (meta.loc[rows, "hd"] <= 1).all()
+    assert len(rows) == ((meta["player_idx"] < 2) & (meta["hd"] <= 1)).sum() - 2
+    assert saved["head"].shape == (2, 16)
+    np.testing.assert_allclose(np.linalg.norm(saved["head"], axis=1), 1, rtol=1e-5)
+    assert saved["class_rank"].tolist() == [RANKS.index("1D"), RANKS.index("3D")]
+    assert saved["counts"].sum() == len(rows)
+    assert set(saved["a_opp"][1].astype(int)) <= {0, 1}
+
+    # reading the saved head outputs back gives the same kernel
+    again = _run(
+        tmp_path, cfg | {"rank_prior": cfg["rank_prior"] | {"heads": cfg["rank_prior"]["out"]}}
+    )
+    np.testing.assert_array_equal(again["kernel"], saved["kernel"])
+
+
+def test_rank_prior_heads_must_cover_the_games(store_cfg):
+    tmp_path, cfg = store_cfg
+    np.savez(tmp_path / "heads.npz", a_opp=np.ones((4, 1), np.float32), a_opp_rows=np.array([0]))
+    with pytest.raises(SystemExit, match="does not cover"):
+        _run(
+            tmp_path,
+            cfg | {"rank_prior": cfg["rank_prior"] | {"heads": str(tmp_path / "heads.npz")}},
+        )

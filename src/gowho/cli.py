@@ -732,6 +732,99 @@ def cmd_ensemble_submit(cfg) -> None:
     log.info("wrote %d rows to %s", len(sub), out)
 
 
+def cmd_rank_prior(cfg) -> None:
+    """Fit the matchmaking kernel and save the head that ``ensemble.rank_prior`` uses.
+
+    Opponents are recognised by ``rank_prior.encoder``'s ArcFace head over the
+    players of ``rank_prior.class_splits`` (the classes ``moveseq-train`` builds
+    first, in ``player_idx`` order). Games: those players' HD <= 1 games minus
+    the encoder's holdout (``train.val_games`` and ``seed`` of its training run).
+    """
+    from .models.training import split_holdout
+    from .moveseq.inference import load_checkpoint
+    from .rankprior import GAME_TYPES, RankPriorModel, build_kernel, opponent_heads
+    from .utils.device import resolve_device
+
+    log = get_logger()
+    store = GameStore.open(cfg.get_path("data.store_dir"))
+    meta = store.meta
+    if "hd" not in meta.columns:
+        raise SystemExit("rank-prior needs the HD column (dataset v1.1)")
+    splits = load_splits(cfg.get_path("split.path"))
+    class_splits = list(cfg.dotted("rank_prior.class_splits", ["train"]))
+    class_players = np.sort(splits.loc[splits["split"].isin(class_splits), "player_idx"].to_numpy())
+    model = load_checkpoint(
+        cfg.get_path("rank_prior.encoder"), resolve_device(cfg.dotted("rank_prior.device", "auto"))
+    )
+    n_classes = len(class_players)
+    if model.identity_head.weight.shape[0] < n_classes:
+        raise SystemExit(f"the encoder has fewer classes than the {n_classes} players")
+    classes = np.full(store.n_players, -1, dtype=np.int64)
+    classes[class_players] = np.arange(n_classes)
+    hd = meta["hd"].to_numpy()
+    rows = np.flatnonzero(classes[meta["player_idx"].to_numpy()] >= 0)
+    _, holdout = split_holdout(rows, cfg.dotted("train.val_games", 2048), cfg.dotted("seed", 0))
+    rows = rows[~np.isin(rows, holdout) & (hd[rows] <= 1)]
+    limit = cfg.dotted("rank_prior.limit_games", None)
+    if limit:
+        rng = np.random.default_rng(cfg.dotted("seed", 0))
+        rows = np.sort(rng.choice(rows, min(int(limit), len(rows)), replace=False))
+    if cfg.dotted("rank_prior.heads", None) is not None:
+        saved = np.load(cfg.get_path("rank_prior.heads"))
+        position = np.searchsorted(saved["a_opp_rows"], rows)
+        position = np.minimum(position, len(saved["a_opp_rows"]) - 1)
+        if not np.array_equal(saved["a_opp_rows"][position], rows):
+            raise SystemExit("rank_prior.heads does not cover these games")
+        heads = saved["a_opp"][:, position]
+        log.info("rank-prior: head outputs of %d games read from %s", len(rows), saved.fid.name)
+    else:
+        log.info("rank-prior: recognising the opponents of %d games", len(rows))
+        heads = opponent_heads(
+            model,
+            store,
+            rows,
+            n_classes,
+            batch_size=cfg.dotted("rank_prior.batch_size", 512),
+            amp=cfg.dotted("train.amp", True),
+            progress=lambda done: log.info("   %d / %d games", done, len(rows)),
+        )
+    rank = meta.groupby("player_idx")["rank_idx"].first()
+    class_rank = rank.loc[class_players].to_numpy()
+    min_confidence = float(cfg.dotted("rank_prior.min_confidence", 0.9))
+    keep = heads[0] >= min_confidence
+    counts, kernel = build_kernel(
+        meta["rank_idx"].to_numpy()[rows][keep],
+        class_rank[heads[1][keep].astype(np.int64)],
+        (hd[rows] == 1)[keep],
+        (meta["color"].to_numpy()[rows] == "B")[keep],
+        pseudo_count=float(cfg.dotted("rank_prior.pseudo_count", 1.0)),
+    )
+    weight = model.identity_head.weight.detach().float().cpu().numpy()[:n_classes]
+    out = cfg.get_path("rank_prior.out")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    RankPriorModel(
+        head=weight / np.linalg.norm(weight, axis=1, keepdims=True),
+        class_rank=class_rank,
+        scale=float(model.identity_head.scale),
+        kernel=kernel,
+        counts=counts,
+        min_confidence=min_confidence,
+    ).save(out, a_opp=heads, a_opp_rows=rows)
+    centre = kernel.shape[1] // 2
+    for t, name in enumerate(GAME_TYPES):
+        mean = (counts[t] * (np.arange(kernel.shape[1]) - centre)).sum() / max(counts[t].sum(), 1)
+        log.info(
+            "rank-prior: %s %d games, P(d=-1,0,+1)=%s, mean d %+.2f",
+            name,
+            int(counts[t].sum()),
+            np.round(kernel[t, centre - 1 : centre + 2], 3).tolist(),
+            mean,
+        )
+    log.info(
+        "rank-prior: %d of %d games above %.2f -> %s", keep.sum(), len(rows), min_confidence, out
+    )
+
+
 def cmd_rerank_train(cfg) -> None:
     from .rerank.training import train_reranker
 
@@ -800,6 +893,7 @@ COMMANDS = {
     "moveseq-eval": cmd_moveseq_eval,
     "ensemble-eval": cmd_ensemble_eval,
     "ensemble-submit": cmd_ensemble_submit,
+    "rank-prior": cmd_rank_prior,
     "rerank-train": cmd_rerank_train,
     "rerank-score": cmd_rerank_score,
 }
