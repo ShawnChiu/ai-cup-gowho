@@ -154,6 +154,7 @@ python -m gowho.cli moveseq-train --config configs/moveseq.yaml --set run.name=<
 | `eval.shrinkage`／`hubness_weight`／`hubness_k` | `10`／`0.5`／`30` | 同色原型的收縮量與 hubness 懲罰 |
 | `train.extra_players` | `0` | 從 `train.extra_store` 加入的外部玩家數（整數，或 `all`），每人多一個 ArcFace 類別；`train.extra_seed` 決定抽哪些人（預設同 `seed`）。只加進訓練，holdout 與評分集不變 |
 | `train.extra_games_per_epoch` | — | 外部玩家每個 epoch 只重抽這麼多盤，大 store 也維持固定步數與記憶體；要配 `train.feature_cache` |
+| `train.player_splits` | `[train]` | 哪些切分的玩家拿來訓練。加 `val`、`test` 會把這些玩家用掉，之後不能再用該切分的評分集評這個模型（B14b 用 `[train,val,test]` 全員重訓） |
 | `train.resume_dir` | — | 每個 epoch 結束（最後一個除外）把模型、optimizer、scheduler、EMA、亂數狀態寫到 `<resume_dir>/resume.pt`（先寫暫存檔再換名）；同一個指令重跑時從最後存的 epoch 接著訓練，和不中斷的結果逐位相同（CPU 測試）。總步數不同就報錯。不支援 `nextmove` 與 `train.proto`。用途：主機當機時只損失一個 epoch |
 | `train.feature_cache` | — | 真實盤面特徵的快取檔路徑（檔名會加上特徵版本） |
 | `train.max_handicap` | — | 設成 `1` 排除 HD ≥ 2 的讓子棋 |
