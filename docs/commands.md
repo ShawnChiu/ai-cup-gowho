@@ -296,7 +296,7 @@ python -m gowho.cli ensemble-submit --config configs/ensemble_b135.yaml
 - 三個重排器都在 B126 的混合分數（B63c＋B80_enr，第 3 步用 `ensemble_b104.yaml` 存的 `ens_<tag>.npz`）前 20 名打分，不是 B135 的三成員混合；研究時就這樣做，重打會改變結果
 - 第 7 步的 `rank-prior` 讀 B120 存的頭輸出，選到的 835,384 盤、配對核與頭權重和研究時的結果逐位元相同；社群項的對戰圖也讀同一個 `heads.npz`
 - B90（第 5 步）的 `train.pool_weight_teacher` 與老師用的 `train.freeze_encoder`／`train.init_next_head` 還不在 dev（分支 `feat/moveseq-pool-teacher`、PR #100），合併前要從那個分支跑
-- 檢查（2026-11-23）：用已存的序列分數、重排器分數、逐盤與對手 embedding 跑第 8 步，見 PR 描述
+- 檢查（2026-11-23）：用已存的序列分數、重排器分數、逐盤與對手 embedding 跑第 8 步，1,600 列和 results.md 列的提交檔逐列相同（MD5 也相同）；`ensemble_b126.yaml` 用同一份程式也逐列重現 B126 檔（對手 embedding 指到 `runs/b71_pool/emb/eval_b63c_<tag>.npz`）
 - B126（`configs/ensemble_b126.yaml`）只要第 1–3 步與第 7 步的配對核、B63c 對手 embedding
 
 ## 打分實驗台（CPU 可跑）
