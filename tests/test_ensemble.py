@@ -9,6 +9,7 @@ from gowho.ensemble import (
     Backend,
     combine,
     embedding_scores,
+    fuse_rerank,
     load_member,
     local_features,
     mix_rerank,
@@ -277,3 +278,31 @@ def test_ensemble_submit_local_rerank_reorders_inside_the_top5(tmp_path):
     for q in emb["qids"]:
         assert sorted(plain.loc[q]) == sorted(reranked.loc[q])
     assert reranked["top_1"].loc[list(emb["qids"])].tolist() == list(emb["cids"][truth])
+
+
+def test_fuse_rerank_averages_z_scores_and_keeps_missing():
+    rng = np.random.default_rng(3)
+    a = np.full((3, 5), np.nan)
+    a[:, :2] = rng.normal(size=(3, 2))
+    b = a * 10 + 4  # the same reranker on another scale
+    fused = fuse_rerank([a, b])
+    finite = np.isfinite(a)
+    z = (a[finite] - a[finite].mean()) / a[finite].std()
+    assert np.allclose(fused[finite], z)
+    assert np.isnan(fused[~finite]).all()
+    b[0, 4] = 1.0
+    with pytest.raises(ValueError, match="same candidates"):
+        fuse_rerank([a, b])
+
+
+def test_rerank_stages_accept_one_mapping_or_a_list():
+    from gowho.cli import _rerank_stages
+    from gowho.utils.config import Config
+
+    assert _rerank_stages(Config({"ensemble": {}})) == []
+    one = {"file": "r.npz", "weight": 0.25}
+    assert _rerank_stages(Config({"ensemble": {"rerank": one}})) == [one]
+    stages = [{"files": ["a.npz", "b.npz"], "weight": 0.25}, {"file": "c.npz", "weight": 0.0}]
+    assert _rerank_stages(Config({"ensemble": {"rerank": stages}})) == stages[:1]
+    with pytest.raises(SystemExit):
+        _rerank_stages(Config({"ensemble": {"rerank": [{"weight": 1.0}]}}))

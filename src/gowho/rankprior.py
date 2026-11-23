@@ -262,3 +262,162 @@ def pool_term(emb: dict, model: RankPriorModel, alpha: float) -> np.ndarray:
     candidates = posterior("opp_gal", "gal_black", "gal_hd1", "gal_owner", n_c)
     questions = posterior("opp_q", "q_black", "q_hd1", "q_question", n_q)
     return rank_prior_term(questions, candidates)
+
+
+# --- several heads and the opponent community (B134, issue #161) ------------------
+
+
+def opponent_class_probs(
+    opponents: np.ndarray, head: np.ndarray, *, scale: float = 32.0, batch: int = 2048
+) -> np.ndarray:
+    """``(n_games, n_classes)`` float32: the head's softmax over its classes, per game."""
+    x = opponents / np.linalg.norm(opponents, axis=1, keepdims=True)
+    out = np.zeros((len(x), head.shape[0]), np.float32)
+    for start in range(0, len(x), batch):
+        logits = float(scale) * (x[start : start + batch] @ head.T)
+        logits -= logits.max(axis=1, keepdims=True)
+        p = np.exp(logits)
+        p /= p.sum(axis=1, keepdims=True)
+        out[start : start + batch] = p
+    return out
+
+
+def load_head(path: str | Path, n_classes: int) -> np.ndarray:
+    """L2-normalised ArcFace weights of the first ``n_classes`` classes.
+
+    ``path`` is a ``rank-prior`` output (``.npz`` with ``head``) or a
+    ``moveseq-train`` checkpoint (``identity_head.weight`` in its state).
+    """
+    if str(path).endswith(".npz"):
+        weight = np.load(path)["head"]
+    else:
+        import torch
+
+        state = torch.load(path, map_location="cpu", weights_only=False)["state"]
+        weight = state["identity_head.weight"].float().numpy()
+    if len(weight) < n_classes:
+        raise ValueError(f"{path}: head has {len(weight)} classes, fewer than {n_classes}")
+    weight = weight[:n_classes]
+    return weight / np.linalg.norm(weight, axis=1, keepdims=True)
+
+
+def opponent_graph(
+    owner_class: np.ndarray,
+    opponent_class: np.ndarray,
+    confidence: np.ndarray,
+    n_classes: int,
+    *,
+    min_confidence: float = 0.9,
+):
+    """Row-normalised who-played-whom graph of the training players (scipy CSR).
+
+    One edge per training game whose opponent the head recognises with at least
+    ``min_confidence``, made symmetric; each row is divided by its degree.
+    """
+    import scipy.sparse as sp
+
+    keep = (np.asarray(confidence) >= min_confidence) & (np.asarray(owner_class) >= 0)
+    rows = np.asarray(owner_class)[keep].astype(np.int64)
+    cols = np.asarray(opponent_class)[keep].astype(np.int64)
+    a = sp.coo_matrix((np.ones(keep.sum()), (rows, cols)), shape=(n_classes, n_classes)).tocsr()
+    a = a + a.T
+    degree = np.asarray(a.sum(axis=1)).ravel()
+    return sp.diags(1 / np.maximum(degree, 1)) @ a
+
+
+def community_term(
+    gallery_probs: np.ndarray,
+    question_probs: np.ndarray,
+    gal_owner: np.ndarray,
+    q_question: np.ndarray,
+    graph,
+    n_candidates: int,
+    n_questions: int,
+    *,
+    threshold: float = 0.5,
+) -> tuple[np.ndarray, float]:
+    """``(term, coverage)``: do a question's and a candidate's opponents move in the same circle.
+
+    Each game whose opponent the head recognises with at least ``threshold``
+    votes for that opponent with its confidence; a side's vote vector is spread
+    once over ``graph`` and L2-normalised, the term is the cosine of the two.
+    Rows are centred, questions without a recognised opponent get 0, and the
+    matrix is divided by its standard deviation. ``coverage`` is the share of
+    questions with a recognised opponent.
+    """
+    import scipy.sparse as sp
+
+    n_classes = graph.shape[0]
+
+    def spread(probs, groups, n):
+        top, cls = probs.max(axis=1), probs.argmax(axis=1)
+        keep = top >= threshold
+        votes = sp.coo_matrix(
+            (top[keep], (np.asarray(groups)[keep], cls[keep])), shape=(n, n_classes)
+        ).tocsr()
+        out = (votes @ graph).toarray()
+        out /= np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-9)
+        return out, np.asarray(votes.sum(axis=1)).ravel() > 0
+
+    candidates, _ = spread(gallery_probs, gal_owner, n_candidates)
+    questions, has = spread(question_probs, q_question, n_questions)
+    term = questions @ candidates.T
+    term = term - term.mean(axis=1, keepdims=True)
+    term[~has] = 0
+    return term / term.std(), float(has.mean())
+
+
+def heads_pool_terms(
+    embs: list[dict],
+    heads: list[np.ndarray],
+    model: RankPriorModel,
+    alpha: float,
+    graph=None,
+    *,
+    threshold: float = 0.5,
+) -> tuple[np.ndarray, np.ndarray | None]:
+    """``(rank term, community term or None)`` with the opponent read by several heads.
+
+    ``embs[i]`` is the ``moveseq-eval`` embeddings file of the encoder whose
+    head is ``heads[i]`` (same games in the same order); the heads' softmaxes
+    over the training classes are averaged. The kernel and the class ranks are
+    ``model``'s. With one head the rank term equals :func:`pool_term`'s up to
+    float32 rounding.
+    """
+    first = embs[0]
+    for emb in embs:
+        missing = [k for k in EMBEDDING_KEYS if k not in emb]
+        if missing:
+            raise ValueError(
+                f"embeddings file lacks {missing}; save it with eval.opponent_embeddings"
+            )
+    for emb in embs[1:]:
+        for key in ("gal_owner", "gal_black", "gal_hd1", "q_question", "q_black", "q_hd1"):
+            if not np.array_equal(emb[key], first[key]):
+                raise ValueError(f"embedding files differ in {key}")
+    n_q, n_c = len(first["qids"]), len(first["cids"])
+
+    def probs(side: str) -> np.ndarray:
+        total = sum(
+            opponent_class_probs(emb[side], head, scale=model.scale)
+            for emb, head in zip(embs, heads)
+        )
+        return total / len(heads)
+
+    p_gal, p_q = probs("opp_gal"), probs("opp_q")
+    onehot = np.eye(model.n_ranks)[np.asarray(model.class_rank)]
+
+    def posterior(p, black, hd1, groups, n):
+        likelihood = game_likelihood(p @ onehot, first[hd1], first[black], model.kernel)
+        return rank_posteriors(likelihood, first[groups], n, alpha)
+
+    rank = rank_prior_term(
+        posterior(p_q, "q_black", "q_hd1", "q_question", n_q),
+        posterior(p_gal, "gal_black", "gal_hd1", "gal_owner", n_c),
+    )
+    if graph is None:
+        return rank, None
+    community, _ = community_term(
+        p_gal, p_q, first["gal_owner"], first["q_question"], graph, n_c, n_q, threshold=threshold
+    )
+    return rank, community

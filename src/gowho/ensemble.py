@@ -193,6 +193,22 @@ def mix_rerank(scores: np.ndarray, rerank: np.ndarray, weight: float) -> np.ndar
     return mixed * (scores.std() / mixed.std())
 
 
+def fuse_rerank(reranks: Sequence[np.ndarray]) -> np.ndarray:
+    """Mean of rerankers' z-scored scores (B110, issue #132).
+
+    Each matrix is z-scored over its finite entries; all must score the same
+    candidates (NaN elsewhere, kept NaN). The result goes to :func:`mix_rerank`.
+    """
+    finite = np.isfinite(reranks[0])
+    zs = []
+    for r in reranks:
+        if not np.array_equal(np.isfinite(r), finite):
+            raise ValueError("fused rerankers must score the same candidates")
+        r = np.asarray(r, dtype=np.float64)
+        zs.append(np.where(finite, (r - r[finite].mean()) / r[finite].std(), np.nan))
+    return sum(zs) / len(zs)
+
+
 def local_features(embeddings: Sequence[np.ndarray], black: np.ndarray) -> np.ndarray:
     """Per-game features for :func:`top5_local_rerank`: L2-normalised members side by side, plus colour."""
     parts = [l2_normalize(np.asarray(e, dtype=np.float64)) for e in embeddings]
