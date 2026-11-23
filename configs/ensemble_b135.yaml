@@ -1,0 +1,63 @@
+# 目前最佳（B135，2026-11-23，issue #162 合併包 5）的新題 pub2／priv2 出檔：B126 再加五個成員。
+#   序列 mean(B63c_enr〔B112〕, B80_enr, B90〔B113〕)（seq_weight 1.0，CNN 組只用來定分數尺度）
+#   → 重排第一項：B78（rerank_b63c）與 rerank_b80 的 z 平均〔B110〕，a=0.25
+#   → 重排第二項：B131 重排器（B78 架構＋OGS 玩家），a=0.125
+#   → 段位先驗：B63c 與 B80 兩個身分頭平均認對手，w=0.5、α=0.5；加對手社群項 0.2〔B134〕
+#   → 兩格 Sinkhorn t=0.03 λ=5
+#   → 前 5 名 LR 重排（B101 A：B63c＋B80_enr 逐盤 embedding、C=0.03、a=0.5）。
+# 三個重排器的分數都在 B126 的混合分數（configs/ensemble_b126.yaml 的 save_scores，
+# 即 mean(B63c, B80_enr)）前 20 名上打分，不是這裡的三成員混合；研究時就是這樣（B92／B103 的做法）。
+# 流程與指令見 docs/commands.md「重現目前最佳」。舊題 pub_／priv_ 列由 submit.base 帶入（B82 流程，見 docs/results.md）。
+ensemble:
+  backend: {shrinkage: 10.0, hubness: 0.5, hubness_k: 30}
+  cnn_groups:
+    - weight: 0.5
+      files:
+        - runs/seq_proto/emb/emb_{set}.npz
+        - runs/seq_proto/emb/emb_ep16_{set}.npz
+        - runs/seq_proto/emb/emb_ep13_{set}.npz
+    - weight: 0.5
+      in_eval: false
+      files:
+        - runs/seq_proto/emb/emb_old_hd18_{set}.npz
+        - runs/seq_proto/emb/emb_old_color2_{set}.npz
+        - runs/seq_proto/emb/emb_old_lp_{set}.npz
+        - runs/seq_proto/emb/emb_old_sqrt_{set}.npz
+  seq_files:
+    - runs/b112_b63cenr/scores_{set}.npz                # B63c_enr（B63c 每個池各自 300 步分池微調）
+    - runs/b80_hd1_{set}_s300/scores_{set}.npz          # B80_enr
+    - runs/moveseq_b90_wpool/scores_{set}.npz           # B90（下一手老師加權池化）
+  seq_weight: 1.0
+  save_scores: runs/b135_pipeline/ens_{set}.npz         # 重排前的混合分數（只存，重排器不是在這上面打分）
+  rerank:
+    - files:                                            # 兩個重排器各自 z 標準化後平均，再混進去
+        - runs/b104_pipeline/rerank_{set}.npz           # rerank_b63c（B78）
+        - runs/rerank_b80/rr_B104_{set}.npz             # rerank_b80（B110，編碼器 B80）
+      weight: 0.25
+    - file: runs/b131_ogsrr/rr131_{set}.npz             # B131
+      weight: 0.125
+  rank_prior:
+    model: runs/b126_opprank/rank_prior.npz             # rank-prior --config configs/rank_prior.yaml 產生
+    embeddings: runs/b71_pool/emb/eval_b63c_{set}.npz   # B63c 的 moveseq-eval 加 eval.opponent_embeddings=true
+    extra_heads:                                        # 第二個身分頭：softmax 和 model 的頭平均
+      - head: runs/moveseq_nextmove_hd1/final.pt        # B80（未分池微調）的 checkpoint
+        embeddings: runs/b71_pool/emb/eval_b80raw_{set}.npz
+    weight: 0.5                                         # w，以分數矩陣的標準差為單位
+    alpha: 0.5                                          # 各盤段位似然相乘前的次方
+    community:
+      weight: 0.2                                       # 同樣以（加段位項前的）標準差為單位
+      heads: runs/b120_opplabel/heads.npz               # 訓練棋對手的頭輸出（rank_prior.heads 同一個檔）
+      min_confidence: 0.9                               # 對戰圖：對手 softmax 最大值 ≥ 這個值才算一條邊
+      threshold: 0.5                                    # 題目／候選人盤：認得出對手的門檻
+  sinkhorn_temperature: 0.03
+  sinkhorn_second_slot: 5.0
+  local_rerank:
+    weight: 0.5
+    c: 0.03
+    embeddings:                                         # moveseq-eval --set eval.embeddings_path=… 產生
+      - runs/b104_pipeline/games_b63c_{set}.npz
+      - runs/b104_pipeline/games_b80enr_{set}.npz
+  submit:
+    sets: [pub2, priv2]
+    base: runs/submissions/20261122_v2_seqonly_rerankB78025_twoslot003l5_postLR05_oldB82w10.csv
+    out: runs/submissions/ensemble_b135.csv
