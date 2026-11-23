@@ -9,8 +9,12 @@ from gowho.data import RANKS
 from gowho.rankprior import (
     RankPriorModel,
     build_kernel,
+    community_term,
     game_likelihood,
     game_type,
+    heads_pool_terms,
+    load_head,
+    opponent_graph,
     opponent_rank_distribution,
     pool_term,
     rank_posteriors,
@@ -169,6 +173,97 @@ def test_ensemble_rank_prior_is_realigned_and_reorders(tmp_path):
 
     assert run(0.0) == ["low", "high"]
     assert run(5.0) == ["high", "low"]
+
+
+def test_one_head_matches_pool_term_and_two_heads_average():
+    model = _model()
+    pool = _pool()
+    rank, community = heads_pool_terms([pool], [model.head], model, 0.5)
+    assert community is None
+    assert np.allclose(rank, pool_term(pool, model, 0.5), atol=1e-5)
+    # a second head that reads every opponent as class 1 (rank 1) pulls both sides together
+    blind = np.tile(np.array([[0.0, 1.0, 0.0, 0.0]]), (4, 1)) + 1e-3 * np.eye(4)
+    two, _ = heads_pool_terms([pool, pool], [model.head, load_unit(blind)], model, 0.5)
+    assert np.abs(two).max() < np.abs(rank).max()
+    with pytest.raises(ValueError, match="differ in q_question"):
+        heads_pool_terms(
+            [pool, dict(pool, q_question=1 - pool["q_question"])], [model.head] * 2, model, 0.5
+        )
+
+
+def load_unit(w):
+    return w / np.linalg.norm(w, axis=1, keepdims=True)
+
+
+def test_load_head_reads_rank_prior_files(tmp_path):
+    _model().save(tmp_path / "m.npz")
+    assert np.allclose(load_head(tmp_path / "m.npz", 3), np.eye(4)[:3])
+    with pytest.raises(ValueError, match="fewer than"):
+        load_head(tmp_path / "m.npz", 5)
+
+
+def test_opponent_graph_is_symmetric_row_normalised_and_drops_unsure_games():
+    graph = opponent_graph(
+        np.array([0, 0, 1, -1, 2]),
+        np.array([1, 2, 2, 0, 0]),
+        np.array([0.95, 0.99, 0.5, 0.99, 0.91]),
+        n_classes=3,
+    ).toarray()
+    # kept: 0-1, 0-2, 2-0 (the 1-2 game is unsure, the -1 owner is not a class)
+    assert np.allclose(graph.sum(axis=1), 1)
+    assert np.allclose(graph[0], [0, 1 / 3, 2 / 3])
+    assert np.allclose(graph[1], [1, 0, 0])
+
+
+def test_community_term_prefers_the_candidate_from_the_same_circle():
+    # classes 0-1-2 play each other, so do 3-4-5
+    owner, opponent = np.array([0, 0, 1, 3, 3, 4]), np.array([1, 2, 2, 4, 5, 5])
+    graph = opponent_graph(owner, opponent, np.ones(6), n_classes=6)
+    sure = np.eye(6, dtype=np.float32)
+    gal = sure[[0, 0, 3, 3]]  # candidate 0 meets class 0, candidate 1 meets class 3
+    q = np.vstack([sure[[1]], sure[[4]], np.full((1, 6), 1 / 6, np.float32)])
+    term, coverage = community_term(
+        gal, q, np.array([0, 0, 1, 1]), np.array([0, 1, 2]), graph, 2, 3
+    )
+    assert term.argmax(axis=1)[:2].tolist() == [0, 1]
+    assert np.allclose(term[2], 0)  # no opponent above the threshold
+    assert coverage == pytest.approx(2 / 3)
+
+
+def test_ensemble_rank_prior_takes_extra_heads(tmp_path):
+    from gowho.cli import main
+
+    pool = _pool()
+    _model().save(tmp_path / "model.npz")
+    np.savez(tmp_path / "opp_pub.npz", **pool)
+    np.savez(
+        tmp_path / "cnn_pub.npz",
+        scores=np.array([[0.1, 0.0], [0.0, 0.1]]),
+        question_ids=pool["qids"],
+        candidate_ids=pool["cids"],
+        qids=pool["qids"],
+        cids=pool["cids"],
+        nq=np.array([2, 1]),
+    )
+    pd.DataFrame({"question_id": list(pool["qids"]), "top_1": ["x", "x"]}).to_csv(
+        tmp_path / "base.csv", index=False
+    )
+    cfg = tmp_path / "ens.yaml"
+    model, opp = (tmp_path / "model.npz").as_posix(), (tmp_path / "opp_{set}.npz").as_posix()
+    cfg.write_text(
+        "ensemble:\n"
+        f"  cnn_groups: [{{weight: 1, files: ['{(tmp_path / 'cnn_{set}.npz').as_posix()}']}}]\n"
+        "  sinkhorn_temperature: 0\n"
+        f"  rank_prior: {{model: '{model}', embeddings: '{opp}', weight: 5.0,\n"
+        f"    extra_heads: [{{head: '{model}', embeddings: '{opp}'}}]}}\n"
+        "  submit:\n"
+        "    sets: [pub]\n"
+        f"    base: '{(tmp_path / 'base.csv').as_posix()}'\n"
+        f"    out: '{(tmp_path / 'out.csv').as_posix()}'\n",
+        encoding="utf-8",
+    )
+    assert main(["ensemble-submit", "--config", str(cfg)]) == 0
+    assert pd.read_csv(tmp_path / "out.csv")["top_1"].tolist() == ["high", "low"]
 
 
 torch = pytest.importorskip("torch")

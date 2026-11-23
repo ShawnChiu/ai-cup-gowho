@@ -596,7 +596,7 @@ def apply_run_name(cfg, explicit: set[str]) -> None:
 
 def _ensemble_scores(cfg, tag: str, eval_only: bool):
     """Every configured member scored on file set ``tag``, mixed; plus the reference ids."""
-    from .ensemble import Backend, combine, load_member, mix_rerank
+    from .ensemble import Backend, combine, fuse_rerank, load_member, mix_rerank
 
     backend = Backend(**cfg.dotted("ensemble.backend", {}))
     groups = [
@@ -619,28 +619,120 @@ def _ensemble_scores(cfg, tag: str, eval_only: bool):
         out = resolve(save.format(set=tag))
         out.parent.mkdir(parents=True, exist_ok=True)
         np.savez(out, scores=scores, question_ids=qids, candidate_ids=cids)
-    rerank = cfg.dotted("ensemble.rerank.file", None)
-    if rerank and float(cfg.dotted("ensemble.rerank.weight", 0.0)):
-        scores = mix_rerank(scores, load(rerank), float(cfg.dotted("ensemble.rerank.weight")))
+    for stage in _rerank_stages(cfg):
+        files = stage.get("files") or [stage["file"]]
+        rerank = load(files[0]) if len(files) == 1 else fuse_rerank([load(f) for f in files])
+        scores = mix_rerank(scores, rerank, float(stage["weight"]))
     weight = float(cfg.dotted("ensemble.rank_prior.weight", 0.0))
     if weight:
-        scores = scores + weight * scores.std() * _rank_prior_term(cfg, tag, qids, cids)
+        sd = scores.std()
+        rank, community = _rank_prior_terms(cfg, tag, qids, cids)
+        scores = scores + weight * sd * rank
+        if community is not None:
+            scores = (
+                scores + float(cfg.dotted("ensemble.rank_prior.community.weight")) * sd * community
+            )
     return scores, qids, cids, first["nq"]
 
 
-def _rank_prior_term(cfg, tag: str, qids: np.ndarray, cids: np.ndarray) -> np.ndarray:
-    """``ensemble.rank_prior``'s term for file set ``tag``, in the given id order."""
-    from .rankprior import RankPriorModel, pool_term
+def _rerank_stages(cfg) -> list[dict]:
+    """``ensemble.rerank`` as a list of ``{file | files, weight}``, applied in order.
+
+    A single mapping is one stage. ``files`` lists rerankers scored on the same
+    candidates; their z-scores are averaged (:func:`fuse_rerank`) before mixing.
+    Stages with weight 0 are skipped.
+    """
+    rerank = cfg.dotted("ensemble.rerank", None)
+    if not rerank:
+        return []
+    stages = [rerank] if isinstance(rerank, dict) else list(rerank)
+    for stage in stages:
+        if not (stage.get("file") or stage.get("files")):
+            raise SystemExit("ensemble.rerank: every stage needs file or files")
+    return [s for s in stages if float(s.get("weight", 0.0))]
+
+
+def _rank_prior_terms(cfg, tag: str, qids: np.ndarray, cids: np.ndarray):
+    """``ensemble.rank_prior``'s ``(rank term, community term or None)`` for file set ``tag``.
+
+    Both come in the given id order. With neither ``extra_heads`` nor
+    ``community`` this is :func:`pool_term` with the model's head (B126).
+    """
+    from .rankprior import RankPriorModel, heads_pool_terms, load_head, pool_term
 
     model = RankPriorModel.load(cfg.get_path("ensemble.rank_prior.model"))
-    emb = dict(np.load(resolve(cfg.dotted("ensemble.rank_prior.embeddings").format(set=tag))))
-    term = pool_term(emb, model, float(cfg.dotted("ensemble.rank_prior.alpha", 0.5)))
+    alpha = float(cfg.dotted("ensemble.rank_prior.alpha", 0.5))
+
+    def read(template: str) -> dict:
+        return dict(np.load(resolve(template.format(set=tag))))
+
+    emb = read(cfg.dotted("ensemble.rank_prior.embeddings"))
+    extra = list(cfg.dotted("ensemble.rank_prior.extra_heads", None) or [])
+    community = cfg.dotted("ensemble.rank_prior.community", None)
+    if community is not None and not float(community.get("weight", 0.0)):
+        community = None
+    if not extra and community is None:
+        rank, other = pool_term(emb, model, alpha), None
+    else:
+        embs, heads = [emb], [model.head]
+        for item in extra:
+            embs.append(read(item["embeddings"]))
+            heads.append(load_head(resolve(item["head"]), len(model.class_rank)))
+        for e in embs[1:]:
+            if not (
+                np.array_equal(e["qids"], emb["qids"]) and np.array_equal(e["cids"], emb["cids"])
+            ):
+                raise SystemExit(f"{tag}: rank_prior embedding files differ in qids/cids")
+        graph = (
+            None if community is None else _opponent_graph(cfg, community, len(model.class_rank))
+        )
+        rank, other = heads_pool_terms(
+            embs,
+            heads,
+            model,
+            alpha,
+            graph,
+            threshold=float(community.get("threshold", 0.5)) if community else 0.5,
+        )
     e_qids, e_cids = emb["qids"].astype(str), emb["cids"].astype(str)
     if set(e_qids) != set(qids) or set(e_cids) != set(cids):
         raise SystemExit(f"{tag}: rank-prior embeddings cover other questions or candidates")
     q_pos = {q: i for i, q in enumerate(e_qids)}
     c_pos = {c: i for i, c in enumerate(e_cids)}
-    return term[np.ix_([q_pos[q] for q in qids], [c_pos[c] for c in cids])]
+    at = np.ix_([q_pos[q] for q in qids], [c_pos[c] for c in cids])
+    return rank[at], None if other is None else other[at]
+
+
+def _opponent_graph(cfg, community: dict, n_classes: int):
+    """Who-played-whom graph of the training players for ``ensemble.rank_prior.community``.
+
+    ``community.heads`` holds the head outputs on training games (``a_opp``,
+    ``a_opp_rows``: what ``rank-prior`` saves, or ``runs/b120_opplabel/heads.npz``);
+    classes are the ``class_splits`` players of ``splits`` in ``player_idx`` order,
+    as in ``rank-prior``. Only training data is used.
+    """
+    from .rankprior import opponent_graph
+
+    meta = pd.read_parquet(
+        resolve(community.get("store_dir", "data/processed/train")) / "meta.parquet"
+    )
+    splits = load_splits(resolve(community.get("splits", "data/interim/splits_v2.csv")))
+    class_splits = list(community.get("class_splits", ["train"]))
+    players = np.sort(splits.loc[splits["split"].isin(class_splits), "player_idx"].to_numpy())
+    if len(players) != n_classes:
+        raise SystemExit(f"community: {len(players)} class players, the rank prior has {n_classes}")
+    classes = np.full(int(meta["player_idx"].max()) + 1, -1, dtype=np.int64)
+    classes[players] = np.arange(n_classes)
+    saved = np.load(resolve(community["heads"]))
+    rows = saved["a_opp_rows"]
+    heads = saved["a_opp"]
+    return opponent_graph(
+        classes[meta["player_idx"].to_numpy()[rows]],
+        heads[1].astype(np.int64),
+        heads[0],
+        n_classes,
+        min_confidence=float(community.get("min_confidence", 0.9)),
+    )
 
 
 def _second_slot_penalty(cfg) -> float | None:
