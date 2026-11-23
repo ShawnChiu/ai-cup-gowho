@@ -225,11 +225,14 @@ python -m gowho.cli ensemble-submit --config configs/ensemble.yaml --set ensembl
 - 換成員用 `--set`，含 `{set}` 的路徑要加引號（否則 YAML 當成 dict），例如 `--set "ensemble.seq_files=['runs/seq_proto/emb/seq/seq_e_{set}.npz', runs/moveseq_s1/scores_v2big.npz]"`
 - 序列模型在正式題（`pub2`、`priv2`）與模擬集的 embedding：`python scripts/moveseq_embed.py --checkpoint runs/<run>/final.pt --name <run> --sets local pub2 priv2 --out runs/b7_seq/emb`（embed 設定與 `moveseq-eval` 相同）
 - 重排器分數：`ensemble.rerank.file`（`rerank-score` 存的分數檔，前 K 名以外是 NaN）、`ensemble.rerank.weight`（a）；有限值做全矩陣 z-score，缺的補該題最小 z，加權後縮回原本的標準差
+- 多個重排項：`ensemble.rerank` 也可以是清單，每項 `{file 或 files, weight}`，依序套用（每一項都照上面的方式混進去）；`files` 列多個在同一批候選人上打分的重排器，先各自做 z-score 再平均，才混進去（B110）；weight 0 的項略過
 - 兩格 Sinkhorn：`ensemble.sinkhorn_second_slot`（λ）設了之後，每位候選人可以再接一題，第二格 logit 扣 λ（以 分數/溫度 為單位）；不設就是一格
 - `ensemble.save_scores`：混合後、重排前的分數存到這個路徑（含 `{set}`），給 `rerank-score` 當 `eval.base_scores`
 - 前 5 名 LR 重排：`ensemble.local_rerank.weight`（a，`0` 為關閉）、`c`（logistic regression 的 C，預設 0.03）、`embeddings`（`moveseq-eval` 的 `eval.embeddings_path` 檔，可列多個、各自 L2 後並排）。Sinkhorn 之後，每題用前 5 名的 gallery 逐盤訓 5 類 LR，前 5 名內依 z(分數) + a·z(LR 對數機率和) 重排，人選不變；只在 `ensemble-submit` 生效，提交檔要剛好 5 欄
 - 段位先驗：`ensemble.rank_prior.model`（`rank-prior` 的輸出）、`embeddings`（`moveseq-eval` 加 `eval.opponent_embeddings=true` 存的檔，含 `{set}`）、`weight`（w，以分數矩陣的標準差為單位，`0` 為關閉）、`alpha`（各盤段位似然相乘前的次方，預設 0.5）。每盤對手的段位分布經配對核推成本人段位的似然，候選人的 gallery 與每題的題目盤各自相乘成段位後驗，在重排器之後、Sinkhorn 之前加上 w·sd·(log Σ P題·P候選 − log Σ P題·π)，π 是池內候選人後驗的平均
-- `configs/ensemble_b126.yaml` 是目前最佳，步驟見下一節
+- 段位先驗的第二個身分頭：`ensemble.rank_prior.extra_heads` 清單，每項 `{head, embeddings}`：`head` 是序列模型 checkpoint（`.pt`，取 `identity_head` 前面 train 類別）或 `rank-prior` 輸出檔（`.npz`），`embeddings` 是那個模型存的對手 embedding 檔；各頭對 train 類別的 softmax 平均後再依段位加總，配對核與類別段位用 `model` 的
+- 對手社群項：`ensemble.rank_prior.community.{weight, heads, min_confidence, threshold}`（weight `0` 或不設為關閉）。`heads` 是訓練棋的頭輸出（`a_opp`、`a_opp_rows`，同 `rank_prior.heads`），頭 softmax ≥ `min_confidence`（預設 0.9）的訓練棋連成對戰圖（對稱、每列除以度數）；題目盤與候選人 gallery 盤各自把認得出的對手（頭 softmax 平均 ≥ `threshold`，預設 0.5）以信心加權投票、沿圖擴散一步、L2 正規化，兩者 cosine 去掉每題平均（認不出對手的題目為 0）再除以標準差，加上 weight·sd·社群項（sd 和段位先驗同一個）。類別是 `splits`（預設 `data/interim/splits_v2.csv`）`class_splits`（預設 `[train]`）的玩家依 `player_idx` 排序，`store_dir` 預設 `data/processed/train`；只用訓練資料
+- `configs/ensemble_b135.yaml` 是目前最佳，步驟見[重現目前最佳](#重現目前最佳)；`configs/ensemble_b126.yaml`、`ensemble_b104.yaml` 是之前的最佳
 
 ## 重排器（rerank）設定鍵
 
@@ -239,7 +242,7 @@ python -m gowho.cli ensemble-submit --config configs/ensemble.yaml --set ensembl
 
 ## 重現目前最佳
 
-[results.md](results.md#目前最佳2026-11-22) 的組合。官方考卷放在 `data/interim/official2/{pub2,priv2}/`（格式同評分集）。下面的 `<tag>` 是 `pub2`、`priv2`。
+[results.md](results.md#目前最佳2026-11-23) 的組合。官方考卷放在 `data/interim/official2/{pub2,priv2}/`（格式同評分集）。下面的 `<tag>` 是 `pub2`、`priv2`。
 
 ```bash
 X30K="--set seed=8 --set train.extra_store=data/processed/ogs --set train.extra_players=all --set train.extra_games_per_epoch=874297 --set train.feature_cache=data/processed/moveseq_features_x30k.npy"
@@ -262,18 +265,39 @@ python -m gowho.cli rerank-train --config configs/rerank.yaml --set run.name=rer
 python -m gowho.cli ensemble-submit --config configs/ensemble_b104.yaml --set ensemble.rerank.weight=0     --set ensemble.local_rerank.weight=0 --set ensemble.submit.out=runs/b104_pipeline/no_rerank.csv   # 只為了存 ens_<tag>.npz
 python -m gowho.cli rerank-score --config configs/rerank.yaml --set run.name=rerank_b63c     --set rerank.encoder=runs/moveseq_nextmove_arc12/final.pt --set train.checkpoint=runs/rerank_b63c/final.pt     --set eval.out_dir=data/interim/official2 --set eval.run_on=<tag>     --set eval.base_scores=runs/b104_pipeline/ens_<tag>.npz --set eval.scores_path=runs/b104_pipeline/rerank_<tag>.npz
 
-# 4. 對手錨定段位先驗的配對核（用 B63c 認對手）
-python -m gowho.cli rank-prior --config configs/rank_prior.yaml
+# 4. B112：B63c 也在每個題組的候選池各微調 300 步（B80 同設定，資料 x30k）
+python -m gowho.cli moveseq-train --config configs/moveseq.yaml $X30K --set run.name=b112_b63c_<tag>_s300     --set train.init_checkpoint=runs/moveseq_nextmove_arc12/final.pt --set train.enroll=data/interim/official2/<tag>/candidates.csv     --set train.steps=300 --set train.learning_rate=0.0001 --set train.warmup_steps=200 --set train.lr_schedule=none     --set train.eval_every_epochs=0 --set train.checkpoint=runs/b112_b63c_<tag>_s300/final.pt
+python -m gowho.cli moveseq-eval --config configs/moveseq.yaml --set run.name=b112_b63c_<tag>_s300 --set train.checkpoint=runs/b112_b63c_<tag>_s300/final.pt     --set eval.out_dir=data/interim/official2 --set eval.run_on=<tag> --set eval.scores_path=runs/b112_b63cenr/scores_<tag>.npz
 
-# 5. 融合、段位先驗、兩格 Sinkhorn、前 5 名 LR 重排 → 提交檔
-python -m gowho.cli ensemble-submit --config configs/ensemble_b126.yaml
+# 5. B113：序列成員 B90（B63c 設定，池化用凍結下一手老師加權）。train.pool_weight_teacher 還在分支 feat/moveseq-pool-teacher，
+#    老師 runs/b84_head/nexthead/final.pt 是 PR #100（train.freeze_encoder、train.init_next_head）訓的下一手頭
+python -m gowho.cli moveseq-train --config configs/moveseq.yaml $X30K --set run.name=moveseq_b90_wpool --set train.learning_rate=0.00025     --set train.init_checkpoint=runs/moveseq_nextmove_pre/final.pt --set train.checkpoint=runs/moveseq_b90_wpool/final.pt     --set train.pool_weight_teacher=runs/b84_head/nexthead/final.pt --set train.pool_gamma=1.0
+python -m gowho.cli moveseq-eval --config configs/moveseq.yaml --set run.name=moveseq_b90_wpool --set train.checkpoint=runs/moveseq_b90_wpool/final.pt     --set eval.out_dir=data/interim/official2 --set eval.run_on=<tag> --set eval.scores_path=runs/moveseq_b90_wpool/scores_<tag>.npz
+
+# 6. B110、B131：另外兩個重排器，同樣在 runs/b104_pipeline/ens_<tag>.npz（第 3 步存的 B126 混合分數）前 20 名打分
+python -m gowho.cli rerank-train --config configs/rerank.yaml --set run.name=rerank_b80     --set rerank.encoder=runs/moveseq_nextmove_hd1/final.pt --set train.steps=60000 --set train.max_minutes=160
+python -m gowho.cli rerank-score --config configs/rerank.yaml --set run.name=rerank_b80     --set rerank.encoder=runs/moveseq_nextmove_hd1/final.pt --set train.checkpoint=runs/rerank_b80/final.pt     --set eval.out_dir=data/interim/official2 --set eval.run_on=<tag>     --set eval.base_scores=runs/b104_pipeline/ens_<tag>.npz --set eval.scores_path=runs/rerank_b80/rr_B104_<tag>.npz
+# B131：B78 架構（不設 rerank.stem），訓練時加 OGS 全部玩家（train.extra_store）
+python -m gowho.cli rerank-train --config configs/rerank.yaml --set run.name=b131 --set rerank.encoder=runs/moveseq_nextmove_arc12/final.pt     --set train.max_handicap=1 --set train.extra_store=data/processed/ogs --set train.extra_players=all     --set train.extra_max_games_per_player=60 --set train.feature_cache=data/processed/rerank_hd1_features.npy     --set train.extra_feature_cache=data/processed/rerank_ogs60_features.npy --set train.steps=60000 --set train.max_minutes=160     --set train.checkpoint=runs/b131_ogsrr/model/final.pt
+python -m gowho.cli rerank-score --config configs/rerank.yaml --set run.name=b131 --set rerank.encoder=runs/moveseq_nextmove_arc12/final.pt     --set train.checkpoint=runs/b131_ogsrr/model/final.pt --set eval.out_dir=data/interim/official2 --set eval.run_on=<tag>     --set eval.base_scores=runs/b104_pipeline/ens_<tag>.npz --set eval.scores_path=runs/b131_ogsrr/rr131_<tag>.npz
+
+# 7. 段位先驗與社群項：配對核（用 B63c 認對手），兩個序列成員（未微調）的對手 embedding
+python -m gowho.cli rank-prior --config configs/rank_prior.yaml --set rank_prior.heads=runs/b120_opplabel/heads.npz
+python -m gowho.cli moveseq-eval --config configs/moveseq.yaml --set run.name=moveseq_nextmove_arc12     --set eval.out_dir=data/interim/official2 --set eval.run_on=<tag>     --set eval.embeddings_path=runs/b71_pool/emb/eval_b63c_<tag>.npz --set eval.opponent_embeddings=true
+python -m gowho.cli moveseq-eval --config configs/moveseq.yaml --set run.name=moveseq_nextmove_hd1     --set eval.out_dir=data/interim/official2 --set eval.run_on=<tag>     --set eval.embeddings_path=runs/b71_pool/emb/eval_b80raw_<tag>.npz --set eval.opponent_embeddings=true
+
+# 8. 融合、三個重排器、段位先驗與社群項、兩格 Sinkhorn、前 5 名 LR 重排 → 提交檔
+python -m gowho.cli ensemble-submit --config configs/ensemble_b135.yaml
 ```
 
-- CNN 成員（`configs/ensemble_b126.yaml` 的 `cnn_groups`）只用來定分數尺度（`seq_weight` 1.0），沿用已存好的 embedding
-- 序列模型 12 epoch 各約 6 小時（3070 Ti）；微調 300 步、打分、LR 重排都只要幾分鐘
-- 第一輪測試題（pub_、priv_）不在 `ensemble.submit.sets`，從 `ensemble.submit.base` 帶入（見 [results.md](results.md#目前最佳2026-11-22)）
-- 第 3 步用 `ensemble_b104.yaml` 存 `ens_<tag>.npz`：段位先驗加在存檔之後，兩份設定存的檔相同
-- `rank-prior` 讀 B120 存的頭輸出（`--set rank_prior.heads=runs/b120_opplabel/heads.npz`）時，選到的 835,384 盤、配對核與頭權重和研究時的結果逐位元相同；用已存的重排器分數、逐盤 embedding 與對手 embedding 跑第 5 步，1,600 列和 results.md 列的提交檔逐列相同（2026-11-22 檢查）
+- CNN 成員（`configs/ensemble_b135.yaml` 的 `cnn_groups`）只用來定分數尺度（`seq_weight` 1.0），沿用已存好的 embedding
+- 序列模型 12 epoch 各約 6 小時（3070 Ti），重排器各約 2.5 小時；微調 300 步、打分、LR 重排都只要幾分鐘
+- 第一輪測試題（pub_、priv_）不在 `ensemble.submit.sets`，從 `ensemble.submit.base` 帶入（見 [results.md](results.md#目前最佳2026-11-23)）
+- 三個重排器都在 B126 的混合分數（B63c＋B80_enr，第 3 步用 `ensemble_b104.yaml` 存的 `ens_<tag>.npz`）前 20 名打分，不是 B135 的三成員混合；研究時就這樣做，重打會改變結果
+- 第 7 步的 `rank-prior` 讀 B120 存的頭輸出，選到的 835,384 盤、配對核與頭權重和研究時的結果逐位元相同；社群項的對戰圖也讀同一個 `heads.npz`
+- B90（第 5 步）的 `train.pool_weight_teacher` 與老師用的 `train.freeze_encoder`／`train.init_next_head` 還不在 dev（分支 `feat/moveseq-pool-teacher`、PR #100），合併前要從那個分支跑
+- 檢查（2026-11-23）：用已存的序列分數、重排器分數、逐盤與對手 embedding 跑第 8 步，見 PR 描述
+- B126（`configs/ensemble_b126.yaml`）只要第 1–3 步與第 7 步的配對核、B63c 對手 embedding
 
 ## 打分實驗台（CPU 可跑）
 
