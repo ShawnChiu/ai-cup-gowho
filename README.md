@@ -129,12 +129,13 @@ src/gowho/
   rerank/          前 20 名重排器
   cli.py           所有指令的入口
 scripts/
-  check_official.py  官方考卷統計與重複檢查
-  moveseq_embed.py   序列模型在正式題與模擬集的 embedding
-  score_lab.py       打分實驗台（用快取的向量試打分規則）
-  epoch_sweep.py     每個 epoch × 評分集的 loss 與準確率
-  plot_sweep.py      把 sweep 結果畫成圖
-  plot_runs.py       多個 run 並排比較
+  check_official.py    官方考卷統計與重複檢查
+  check_submission.py  上傳前檢查提交檔：格式、每題所屬的池、舊題列
+  moveseq_embed.py     序列模型在正式題與模擬集的 embedding
+  score_lab.py         打分實驗台（用快取的向量試打分規則）
+  epoch_sweep.py       每個 epoch × 評分集的 loss 與準確率
+  plot_sweep.py        把 sweep 結果畫成圖
+  plot_runs.py         多個 run 並排比較
 tests/
   reference_board.py   獨立的 naive 圍棋實作，交叉驗證 board.py
 ```

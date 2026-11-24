@@ -224,6 +224,7 @@ python -m gowho.cli moveseq-train --config configs/moveseq.yaml --set run.name=<
 ```bash
 python -m gowho.cli ensemble-eval   --config configs/ensemble.yaml    # 模擬集：全集 greedy 與 40 組一人一題 + Sinkhorn
 python -m gowho.cli ensemble-submit --config configs/ensemble.yaml --set ensemble.submit.out=runs/submissions/<檔名>.csv
+python scripts/check_submission.py runs/submissions/<檔名>.csv --ref <上次上傳的檔>.csv   # 上傳前檢查（只讀、不用答案）
 ```
 
 - 檔名裡的 `{set}` 代入題組：`ensemble-eval` 用 `ensemble.eval.set`（預設 `local`），`ensemble-submit` 依序用 `ensemble.submit.sets`（`pub2`、`priv2`）
@@ -240,6 +241,7 @@ python -m gowho.cli ensemble-submit --config configs/ensemble.yaml --set ensembl
 - 段位先驗的第二個身分頭：`ensemble.rank_prior.extra_heads` 清單，每項 `{head, embeddings}`：`head` 是序列模型 checkpoint（`.pt`，取 `identity_head` 前面 train 類別）或 `rank-prior` 輸出檔（`.npz`），`embeddings` 是那個模型存的對手 embedding 檔；各頭對 train 類別的 softmax 平均後再依段位加總，配對核與類別段位用 `model` 的
 - 對手社群項：`ensemble.rank_prior.community.{weight, heads, min_confidence, threshold}`（weight `0` 或不設為關閉）。`heads` 是訓練棋的頭輸出（`a_opp`、`a_opp_rows`，同 `rank_prior.heads`），頭 softmax ≥ `min_confidence`（預設 0.9）的訓練棋連成對戰圖（對稱、每列除以度數）；題目盤與候選人 gallery 盤各自把認得出的對手（頭 softmax 平均 ≥ `threshold`，預設 0.5）以信心加權投票、沿圖擴散一步、L2 正規化，兩者 cosine 去掉每題平均（認不出對手的題目為 0）再除以標準差，加上 weight·sd·社群項（sd 和段位先驗同一個）。類別是 `splits`（預設 `data/interim/splits_v2.csv`）`class_splits`（預設 `[train]`）的玩家依 `player_idx` 排序，`store_dir` 預設 `data/processed/train`；只用訓練資料
 - `configs/ensemble_b135.yaml` 是目前最佳，步驟見[重現目前最佳](#重現目前最佳)；`configs/ensemble_b126.yaml`、`ensemble_b104.yaml` 是之前的最佳
+- 上傳前檢查（`scripts/check_submission.py`）：欄位、1,600 列、題號與順序和官方 sample 相同，每列 5 人不重複、都在該題所屬池的候選人檔裡，舊題（`pub_`、`priv_`）top-1 一對一；給 `--ref` 時舊題列要和參考檔逐列相同。任一項不過就印 FAIL、結束碼 1。另外只描述：新題的 top-1 不同人數、同盤數組內 top-1 撞號的題數（官方答案在同一盤數組內不重複），以及和參考檔相比 top-1 依盤數的改動比例，超過 15% 會警告。`--tests` 指官方測試包目錄，預設 `data/raw_tests_20261108_extract/tests`
 
 ## 重排器（rerank）設定鍵
 
