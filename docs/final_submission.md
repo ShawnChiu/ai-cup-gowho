@@ -62,7 +62,7 @@ $PY scripts/check_submission.py runs/submissions/20261124_grand_tier2_final.csv 
 
 第 4 步一定要給 `--plan-b-25k-dir`、`--plan-b-all-dir`。不給的話會讀 `runs/b160_dualrerank_*/dualrr_*.npz`，那是在 B135 候選池打的分數，出來的檔不一樣。
 
-重跑檢查（2026-11-24 桌機，，輸出另放不覆蓋）：只重跑第 4 步、四步全跑（第 3 步用 GPU）兩種，MD5 都和上傳檔相同（），1,600 列逐列相同。
+重跑檢查（2026-11-24 桌機，輸出另放、不覆蓋原檔）：只重跑第 4 步、四步全跑（第 3 步用 GPU）兩種，MD5 都和上傳檔相同（`a509afbf…`），1,600 列逐列相同。
 
 ## 成員與權重
 
