@@ -2,7 +2,7 @@
 
 這裡只放目前最佳的組成與分數。每個實驗的假設、做法與結果記在 GitHub issue（label「研究紀錄」）和對應的 PR。
 
-目前最後一次上傳的檔案（Tier-2 大合體，issue #190）不是這裡的研究基準，它的組成、權重與重現步驟見 [final_submission.md](final_submission.md)。
+目前最後一次上傳的檔案（Tier-3：issue #190 的 Tier-2 大合體換成 issue #198 的 8,007 人對手社群圖）不是這裡的研究基準，它的組成、權重與重現步驟見 [final_submission.md](final_submission.md)。
 
 ## 目前最佳（2026-11-23）
 
