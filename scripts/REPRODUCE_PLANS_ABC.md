@@ -9,10 +9,36 @@
 | 組合 | `val orig p=0.08` | `val xb p=0.08` | `test orig p=0.08` (盲測) | `test xb p=0.08` (盲測) | `test orig p=0.0` (盲測) |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | B135 基準 | `0.8470` | `0.8473` | `0.8353` | `0.8401` | `0.8461` |
-| + Plan A（KataGo HumanSL 反事實殘差） | `+0.0042` | `+0.0038` | `+0.0021` (`w=0.12:+0.0032`) | `+0.0029` (`+2.6σ`) | `+0.0010` |
-| + Plan B（解耦雙流重排器，9.8k 步版） | `+0.0009` | `+0.0008` | `+0.0019` | `+0.0014` | `+0.0024` |
+| + Plan A1（KataGo HumanSL 反事實殘差） | `+0.0042` | `+0.0038` | `+0.0021` (`w=0.12:+0.0032`) | `+0.0029` (`+2.6σ`) | `+0.0010` |
+| + Plan B（解耦雙流重排器，25k 步版） | `+0.0046` | `+0.0039` | `+0.0027` | `+0.0031` (`+3.1σ`) | `+0.0028` |
 | + Plan C（8L-320d Full-Board MFA-Conformer + 3頭） | `+0.0057` (`+4.4σ`) | `+0.0045` (`+3.5σ`) | `+0.0068` (`+5.2σ`) | `+0.0066` (`+5.5σ`) | `+0.0076` (`+5.8σ`) |
-| **大合體（B135 + C + A + B）** | **`0.8566` (`+0.0096`, `+4.8σ`)** | **`0.8555` (`+0.0083`, `+4.2σ`)** | **`0.8431` (`+0.0078`, `+3.9σ`)** | **`0.8491` (`+0.0090`, `+4.5σ`)** | **`0.8551` (`+0.0090`, `+4.3σ`)** |
+| **大合體（B135 + C + A1 + B 9.8k）** | `0.8566` (`+0.0096`) | `0.8555` (`+0.0083`) | `0.8431` (`+0.0078`) | `0.8491` (`+0.0090`) | `0.8551` (`+0.0090`) |
+| **大合體 + 後端三升級（PSDA + B1 + LR+CA）** | **`0.8602` (`+0.0132`)** | **`0.8594` (`+0.0121`)** | **`0.8451` (`+0.0098`)** | **`0.8514` (`+0.0113`, `+4.3σ`)** | **`0.8598` (`+0.0137`, `+4.9σ`)** |
+
+> 註：再疊加 Plan B `25k`（`a_b = 0.04`）於大合體上，盲測 `test xb p=0.08` 額外 `+0.0016`；Plan A2（超人版 KataGo `kata1-b18c384nbt`，[#188](https://github.com/ShawnChiu/ai-cup-gowho/issues/188)）疊加於 Plan A1 之上盲測無增益，已拒絕。
+
+---
+
+## 最終大合體組裝與全員 8,007 版官方無洩漏驗收（[#190](https://github.com/ShawnChiu/ai-cup-gowho/issues/190)）
+
+所有跨家族權重（`w_c=0.65, w_A=0.14, a_b=0.04, b_psda=0.04`）完全鎖死於上方 6,807 訓練人版 `v2 big val → test` 盲測結果；全員 8,007 成員升級嚴格透過官方 `pub2 + priv2` 未微調（RAW）Gallery LOO 與對手 LOO AUC 逐項預先註冊驗收：
+
+```bash
+# 1. 項目 3（Family 1 槽位）、項目 4（Plan A1 8,007 vs 6,807 gal_lda）、項目 6a/6c（對手頭 AUC）
+python scripts/final_assembly/check_loo_prechecks.py
+
+# 2. 項目 5（Plan B 官方 Gallery 留 2 盤 LOO：50/50 平均 vs 25k）
+python scripts/final_assembly/check_loo_plan_b.py
+
+# 3. 項目 1、2、6-part2（Plan C ALL-12 RAW LOO、0.8/0.2 混用、Plan C ALL-12 8,007 類對手頭 AUC）
+python scripts/final_assembly/check_loo_plan_c.py
+
+# 4. 生成並稽核最終 Tier-2 Final 大合體提交 CSV（先以 Tier-2 Grand Top-30 聯集重打 Plan B）
+python scripts/final_assembly/build_grand_submission.py \
+  --tag tier2_final --family1 4way --plan-c blend8020 --plan-b blend5050 \
+  --plan-a 8007 --opp-heads b63c,b80raw,b80all,b63call24,mfa_all12 \
+  --out-csv runs/submissions/20261124_grand_tier2_final.csv
+```
 
 ---
 
