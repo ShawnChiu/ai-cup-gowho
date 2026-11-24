@@ -141,6 +141,9 @@ scripts/
   dual_rerank/       雙流重排器（B159）
   mfa_conformer/     MFA-Conformer 身分模型，JAX（B160）
   final_assembly/    最後上傳檔的出檔程式與官方池留一法檢查
+  opp_community/     8,007 人對手社群圖：對手頭標籤與評測（B170，issue #198）
+  cross_modal_rerank/ 跨模態雙流重排器（issue #198，沒採用）
+  grand_eval/        v2 big 上的大合體評測台與研究腳本共用模組
 tests/
   reference_board.py   獨立的 naive 圍棋實作，交叉驗證 board.py
 ```

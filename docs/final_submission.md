@@ -2,20 +2,22 @@
 
 這份文件記錄「目前最後一次上傳」的提交檔是怎麼產生的、用到哪些權重，以及從已存的中間產物重跑的步驟。排名看最後一次上傳；如果之後換了上傳檔，要改這份文件。
 
-研究基準（本地模擬集比較的對象）仍是 B135，見 [results.md](results.md)。各成員的實驗設計與本地數字記在研究 issue（#183、#184、#185、#188、#190），這裡不重複。
+研究基準（本地模擬集比較的對象）仍是 B135，見 [results.md](results.md)。各成員的實驗設計與本地數字記在研究 issue（#183、#184、#185、#188、#190、#198），這裡不重複。
 
 ## 上傳檔
 
-| 項目 | 值 |
-|---|---|
-| 檔名 | `runs/submissions/20261124_grand_tier2_final.csv` |
-| MD5 | `a509afbf4866bc83e365fb88ee29d0ef` |
-| SHA256 | `3dacd643f12ff8ef113eb2023e8a136ca895adf30967996374aa0a869d719bfd` |
-| 設計紀錄 | issue #190（Tier-2 大合體、全員 8,007 人版驗收規則） |
-| 出檔程式 | `scripts/final_assembly/build_grand_submission.py` |
-| 上傳前檢查 | `scripts/check_submission.py`（PR #193），以上一份最終候選檔當 `--ref`，全部 PASS |
+最後一次上傳是 Tier-3（2026-11-24 22 點左右）。它和前一次上傳的 Tier-2 只差對手社群項，其餘各步（含舊題）完全相同，所以 Tier-3 的重現是「先照 Tier-2 的步驟，再多跑一步」。
 
-新題（pub2、priv2）由大合體流程產生。舊題（pub_、priv_）直接沿用上一份最終候選檔（`--base-csv`，B138＋B80all 第四成員＋B137 段位項，`configs/ensemble_final.yaml`，PR #187），逐列相同。
+| 項目 | Tier-3（最後一次上傳） | Tier-2（前一次上傳） |
+|---|---|---|
+| 檔名 | `runs/submissions/20261124_grand_tier3_f1ppr2.csv` | `runs/submissions/20261124_grand_tier2_final.csv` |
+| MD5 | `38a55f9311a940655e92d2d5a671acb1` | `a509afbf4866bc83e365fb88ee29d0ef` |
+| SHA256 | `b4620d54115df52ad28c7e515f8be0128c5ea5e175afc377605dcc121eecb481` | `3dacd643f12ff8ef113eb2023e8a136ca895adf30967996374aa0a869d719bfd` |
+| 設計紀錄 | issue #198（B170，8,007 人對手社群圖） | issue #190（Tier-2 大合體、全員 8,007 人版驗收規則） |
+| 出檔程式 | `scripts/final_assembly/build_tier3_submission.py` | `scripts/final_assembly/build_grand_submission.py` |
+| 上傳前檢查 | `scripts/check_submission.py`，`--ref` 為 Tier-2 檔，全部 PASS | `scripts/check_submission.py`（PR #193），以上一份最終候選檔當 `--ref`，全部 PASS |
+
+新題（pub2、priv2）由大合體流程產生。舊題（pub_、priv_）直接沿用上一份最終候選檔（`--base-csv`，B138＋B80all 第四成員＋B137 段位項，`configs/ensemble_final.yaml`，PR #187），逐列相同；Tier-3 以 Tier-2 檔當 `--base-csv`，舊題一樣不變。
 
 大合體在 B138 出檔混合之上加三個家族：
 
@@ -70,11 +72,42 @@ CUDA_VISIBLE_DEVICES=-1 $PY scripts/final_assembly/build_grand_submission.py \
 # 5. 上傳前檢查（check_submission.py 在 PR #193）
 $PY scripts/check_submission.py runs/submissions/20261124_grand_tier2_final.csv \
   --ref runs/submissions/20261124_v2_bundle5_b138ep24_b80allenr4th_opprank3h_twoslot003l5_postLR05_oldB82w10.csv
+
+# 6. Tier-3：只把對手社群項換成 8,007 人二跳圖（CPU，約 80 秒）。
+#    雙流重排器分數預設讀第 3 步的 $FG/plan_b_tier2_*，舊題預設沿用 Tier-2 檔（--base-csv）
+CUDA_VISIBLE_DEVICES=-1 $PY scripts/final_assembly/build_tier3_submission.py \
+  --tag tier3_f1ppr2 --comm-mode native_3h_8007_ppr2 \
+  --out-csv runs/submissions/20261124_grand_tier3_f1ppr2.csv
+
+# 7. 上傳前檢查（參考檔是 Tier-2）
+$PY scripts/check_submission.py runs/submissions/20261124_grand_tier3_f1ppr2.csv \
+  --ref runs/submissions/20261124_grand_tier2_final.csv
 ```
 
 第 4 步一定要給 `--plan-b-25k-dir`、`--plan-b-all-dir`。不給的話會讀 `runs/b160_dualrerank_*/dualrr_*.npz`，那是在 B135 候選池打的分數，出來的檔不一樣。
 
-重跑檢查（2026-11-24 桌機，輸出另放、不覆蓋原檔）：只重跑第 4 步、四步全跑（第 3 步用 GPU）兩種，MD5 都和上傳檔相同（`a509afbf…`），1,600 列逐列相同。
+出檔程式用環境變數 `GOWHO_ROOT` 找專案根目錄（`data/`、`runs/`、`scripts/final_assembly/`），沒設時是 `D:\Project\ai-cup-gowho`；專案放在別處（例如 worktree）要先 `export GOWHO_ROOT=$R`。
+
+重跑檢查（2026-11-24 桌機，輸出另放、不覆蓋原檔）：
+
+- Tier-2：只重跑第 4 步、四步全跑（第 3 步用 GPU）兩種，MD5 都和上傳檔相同（`a509afbf…`），1,600 列逐列相同。
+- Tier-3：用 repo 裡的 `build_tier3_submission.py` 跑第 6 步，MD5 和上傳檔相同（`38a55f93…`）；第 7 步全部 PASS。不給 `--comm-mode`（預設 `tier2_2h_6807`）並加 `--verify-tier2-repro` 時，同一支程式重現 Tier-2（MD5 `a509afbf…`，分數最大差 1.8e-7）。
+
+### Tier-3 改了什麼
+
+`build_tier3_submission.py` 讀進 `build_grand_submission.py` 的函式，只有對手社群項（`community_term`）不同：
+
+| | Tier-2 | Tier-3（`--comm-mode native_3h_8007_ppr2`） |
+|---|---|---|
+| 對手頭 | 6,807 類的兩顆（`b63c`、`b80raw`） | 8,007 類的三顆（`b80all`、`b63call24`、`mfa_all12`） |
+| 對戰圖 | 6,807 個訓練玩家，`heads.npz` 的 `a_opp` 邊 | 8,007 人，`a_opp` 邊加上 `b_opp` 邊（val／test 玩家的對局），信心 ≥ 0.90 |
+| 圖運算 | 列正規化鄰接矩陣 `A` | `0.65 A + 0.35 A²`（二跳） |
+
+段位項（5 顆頭）、權重（`--w-comm 0.20` 等）和其他各步都沒變。對戰圖只用訓練棋與 val／test 玩家自己的棋譜，不用任何題目答案。
+
+`--plan-f2-dir`／`--beta-f2`（跨模態雙流重排器）、`--plan-d-*`（issue #196）、`--plan-e-*`／`--use-e-opp-head`（issue #197）這幾組參數都沒有過驗收，上傳檔沒有用；預設值就是 Tier-2 的設定。
+
+`heads.npz` 由 `scripts/opp_community/opp_labels_b120.py embed`（B120，issue #143，GPU 約 7 分）產生：B63c（`runs/moveseq_nextmove_arc12/final.pt`）的身分頭對訓練玩家棋局的對手方（`a_opp`）以及 val／test 玩家棋局的對手方（`b_opp`）算 softmax 的最大值與類別。它寫到 `$GOWHO_ROOT/runs/b120_opplabel/heads.npz`，重跑檢查時把 `GOWHO_ROOT` 指到另一個只接了 `data/` 與該權重的目錄，避免覆蓋。
 
 ## 官方池留一法檢查（issue #190）
 
@@ -88,6 +121,43 @@ python scripts/final_assembly/check_loo_plan_b.py
 # 項目 1、2、6 第二部分（MFA-Conformer 全員版留一法、0.8／0.2 混用、全員版對手頭 AUC）
 python scripts/final_assembly/check_loo_plan_c.py
 ```
+
+## 對手社群圖與跨模態重排器（issue #198）
+
+issue #198（B170）有兩個互相獨立判讀的子項目：F1 是 8,007 人對手社群圖，用在 Tier-3；F2 是跨模態雙流重排器（MFA-Conformer 逐手特徵＋落子前策略熵），沒有過 v2 big val 門檻，沒有用在上傳檔。各組合的數字記在 issue #198 與 PR。
+
+v2 big val／test 上的評測用共用評測台 [`scripts/grand_eval/grand_bench.py`](../scripts/grand_eval/grand_bench.py)：6,807 人版大合體（MFA-Conformer v1、雙流重排器 25k、HumanSL、段位項與社群項、PSDA、兩格 Sinkhorn、前 5 名 LR）在 v2 big 上的完整流程。同目錄的 `lib146.py`（B146）、`common152.py`、`partA_psda.py`、`partB_xtrans.py`（B152）是它和 `scripts/humansl/`、`scripts/mfa_conformer/` 研究腳本共用的模組，原本只在 `runs/`。
+
+```bash
+export GOWHO_ROOT=$(pwd)   # 各腳本沒設時的預設值是開發機的路徑（Windows 或 Linux），不一定對
+
+# F1：官方 pub2＋priv2 未微調 gallery 留一法（CPU，各約 1 分）
+python scripts/opp_community/eval_f1_off8007.py       # 社群項 AUC：6,807 圖 2 頭／3 頭、8,007 圖 3 頭一跳／二跳、5 頭
+python scripts/opp_community/eval_f1_full_loo_pts.py  # 完整大合體、對稱 9 盤留一法的前 5 名分數
+
+# F1：6,807 人軌（v2 big val 選圖運算與權重，val 過了才看 test）
+python scripts/opp_community/eval_f1_local.py
+python scripts/opp_community/eval_f1_3h_vs_2h_local.py  # 社群項 2 頭對 3 頭（加 MFA-Conformer v1）
+
+# F2：跨模態雙流重排器
+python scripts/cross_modal_rerank/parity_and_bench.py   # PyTorch 版 MFA-Conformer 和 JAX 版 embedding 對齊、注意力 kernel 檢查（GPU）
+bash scripts/cross_modal_rerank/launch_colab_f2.sh      # 上傳到 Colab GPU 訓練並打四池（train_cm_rerank.py，參數在 colab_runner_f2.py）
+# 用已存權重重打四池（本機 GPU，約 6 分；--out-dir 另放才不會覆蓋 out_v1）
+python scripts/cross_modal_rerank/train_cm_rerank.py --data-root data --runs-root runs \
+  --mfa-ckpt runs/c1_mfaconformer/out_v1/arcface/arcface_final.pkl --cache-dir runs/f2_cm_rerank/cache \
+  --out-dir runs/f2_cm_rerank/rescore --base-scores-dir runs/b135_bundle \
+  --tier2-scores-dir runs/final_grand/cand_pool_tier2 --score-only runs/f2_cm_rerank/out_v1/final.pt \
+  --top-k 30 --score-pools val test pub2 priv2
+python scripts/cross_modal_rerank/eval_f2_grand.py      # v2 big val 掃混合比例 beta 與權重 a_b
+```
+
+- `grand_bench.py` 用 `multiprocessing` 的 `fork` 平行跑 LR 重排，只能在 Linux 跑（Windows 會在 `get_context("fork")` 報錯）。用到它的是 `eval_f1_local.py`、`eval_f1_3h_vs_2h_local.py`、`eval_f2_grand.py`；官方池留一法的兩支（`eval_f1_off8007.py`、`eval_f1_full_loo_pts.py`）和出檔程式不用它，Windows 也能跑。
+- 重跑檢查（2026-11-24／25，用這份 repo 的腳本）：官方池兩支在桌機、`eval_f1_local.py`、`eval_f1_3h_vs_2h_local.py`、`eval_f2_grand.py` 在 Linux 筆電，輸出的 JSON 和原檔逐位元相同；`opp_labels_b120.py embed` 在桌機 GPU 重跑，`heads.npz` 和原檔逐位元相同。
+- 輸出：F1 寫到 `runs/f1_ppr_comm/`；F2 寫到 `runs/f2_cm_rerank/`，`out_v1/` 是重排器權重與四池分數（`dualrr_cm_tier2_{pub2,priv2}.npz` 是 Tier-2 候選池上的分數）。
+- `common152.py` 讀 `runs/b140_offloo/desk/meta.parquet`，它和 `data/processed/train/meta.parquet` 是同一個檔（MD5 `70152e12…`），沒有就複製一份。
+- 評測台把 LR 重排的結果快取在 `runs/grand_eval_v1/lr_cache/`（第一次會拿 `runs/c1_mfaconformer/lr_cache_plus/` 當起點），下次同一組設定直接讀快取。快取不會因為程式或特徵改了而失效，改了要先刪掉。
+- `launch_colab_f2.sh` 用 `colab` 指令列工具（google-colab-cli）開 Colab GPU（先要 A100，要不到改 L4；當時是 L4），結束時把 `out_v1/` 拉回本機。
+- F2 訓練的總步數跟硬體有關：`train_cm_rerank.py` 在第 25 步量每步秒數，把 `--steps` 縮成 `--max-minutes` 內跑得完的步數（最少 4,000），cosine 排程照新的總步數走。當時縮成 4,000 步、58 分鐘上限到時停在第 3,708 步（`runs/f2_cm_rerank/driver_f2.log`）。換一張 GPU 重訓，步數和權重都會不同；要比對請用 `out_v1/final.pt` 加 `--score-only` 重打分（2026-11-24 在桌機 3070 Ti 重打四池：打分的格子和 Colab 版相同，分數差在 bf16 誤差內，每題第 1 名 pub2／priv2 全部相同、val／test 99.8% 相同）。
 
 ## 成員與權重
 
@@ -106,12 +176,16 @@ python scripts/final_assembly/check_loo_plan_c.py
 | MFA-Conformer 全員版（12 epoch） | `runs/c1_mfaconformer/out_all12/arcface/arcface_final.pkl`、`enrolled/mfa_{pub2,priv2}_enr.pkl` | `e8f018bd…`、pub2 `77089fc4…`、priv2 `1daac68b…` | `scripts/mfa_conformer/desk_run_plan_c_all12.sh`，issue #185 |
 | MFA-Conformer 6,807 人版（v1） | `runs/c1_mfaconformer/out_v1/arcface/arcface_final.pkl`（2026-11-24 從 Colab 取回）；分池微調後的分數在同目錄 `enrolled/` | `8383d6a289c3bb583b53794de428d65b` | Colab TPU，`scripts/mfa_conformer/run_plan_c.sh` |
 | HumanSL 特徵 | 外部模型 `b18c384nbt-humanv0.ckpt`（KataGo v1.15.0 release，`probe_humansl.py` 會自動下載）；監督頭 `runs/a1_humansl/humansl_sup_tr.pt` | 頭 `2ecc9bdc94e7823e4d36d0b948c8e298` | `scripts/humansl/`，issue #183 |
+| 對手頭標籤（社群圖的邊，Tier-3 多用 `b_opp`） | `runs/b120_opplabel/heads.npz`（編碼器 `runs/moveseq_nextmove_arc12/final.pt`，MD5 `907f81f7…`） | `a7f18bc3800bb403659048ce25876386` | `scripts/opp_community/opp_labels_b120.py embed`，issue #143 |
+| 跨模態雙流重排器（沒用在上傳檔） | `runs/f2_cm_rerank/out_v1/final.pt` | `f5701d22681faf5be7718e1dbe735a35` | `scripts/cross_modal_rerank/`，issue #198 |
 
 ## 尚未進 repo 的部分
 
 - B138 出檔混合：`runs/b138_ep24/sub/` 的 `ens_final_{pool}.npz`、重排器 B78／B110／B131 在它前 20 名的分數（`rr*_{pool}.npz`）與逐盤 embedding，是研究腳本 `runs/b14b_all/submit14b.sh 2 2 runs/b138_ep24/sub` 產生的。這支腳本寫死兩個 worktree 的 `src`（PR #187 的 `feat/ensemble-final` 與 PR #177 的 `feat/moveseq-full-retrain`），還沒整理成 repo 裡的指令。
 - MFA-Conformer 的 JAX／Flax／Optax 版本沒有記錄（Colab TPU v5e-1 當時的預設映像）。
 - `b18c384nbt-humanv0.ckpt` 桌機沒有存檔，沒有算雜湊；以 KataGo v1.15.0 release 頁面的檔案為準。
+- 跨模態雙流重排器訓練時 Colab 上的 torch 版本沒有記錄（log 只記了 L4、bf16 autocast）。
+- 其他研究腳本的 import 還指向只在 `runs/` 的目錄：`scripts/final_assembly/check_loo_*.py`（`runs/b134_oppcomm`、`runs/b116_rerank_enroll`、`runs/b127_offloo`、`runs/final_grand`）、`scripts/dual_rerank/` 的評測腳本與 `scripts/mfa_conformer/eval_grand_upgrades.py`（`runs/b152_psda_xtrans`、`runs/b146_midlayer` 等）；`scripts/humansl/eval_plan_a_b135.py`、`fit_all8007_humansl.py`、`scripts/dual_rerank/{build_cand_pools,eval_plan_b,eval_plan_b25k}.py`、`eval_grand_upgrades.py` 的 `ROOT` 仍寫死 Linux 路徑。issue #198 用到的那條鏈（`grand_bench.py` → `eval_plan_a_sup.py`、`eval_plan_a_wccn.py`、`eval_plan_c_and_grand.py`）已改成讀 `scripts/grand_eval/` 與 `GOWHO_ROOT`。
 
 ## 環境
 

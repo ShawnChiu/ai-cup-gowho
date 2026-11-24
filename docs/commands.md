@@ -254,7 +254,7 @@ python scripts/check_submission.py runs/submissions/<檔名>.csv --ref <上次�
 
 ## 大合體成員（scripts/）
 
-最後上傳檔（[final_submission.md](final_submission.md)）另外三個家族的研究腳本。路徑、預設值寫在各腳本開頭；`runs/a1_humansl`、`runs/b160_*`、`runs/c1_mfaconformer` 是當時的輸出目錄。
+最後上傳檔（[final_submission.md](final_submission.md)）另外三個家族與對手社群圖的研究腳本。路徑、預設值寫在各腳本開頭；`runs/a1_humansl`、`runs/b160_*`、`runs/c1_mfaconformer` 是當時的輸出目錄。
 
 ```bash
 # KataGo HumanSL 反事實落子殘差特徵（B158，issue #183）
@@ -287,11 +287,24 @@ python scripts/mfa_conformer/eval_plan_c_and_grand.py
 # 超人版 KataGo 特徵（issue #188，沒有用在上傳檔）
 python scripts/katago_ai/probe_katago_ai.py
 python scripts/katago_ai/fit_katago_ai_lda.py
+
+# 8,007 人對手社群圖（B170 F1，issue #198，用在 Tier-3）
+python scripts/opp_community/opp_labels_b120.py embed   # 對手頭標籤 runs/b120_opplabel/heads.npz（GPU 約 7 分）
+python scripts/opp_community/eval_f1_off8007.py          # 官方池留一法：社群項 AUC
+python scripts/opp_community/eval_f1_full_loo_pts.py     # 官方池留一法：完整大合體前 5 名分數
+python scripts/opp_community/eval_f1_local.py            # 6,807 人軌：v2 big val 選圖運算，過了才看 test
+
+# 跨模態雙流重排器（B170 F2，issue #198，沒有用在上傳檔）
+python scripts/cross_modal_rerank/parity_and_bench.py    # PyTorch 版 MFA-Conformer 對齊 JAX 版（GPU）
+bash scripts/cross_modal_rerank/launch_colab_f2.sh       # Colab GPU 訓練＋四池打分
+python scripts/cross_modal_rerank/eval_f2_grand.py       # v2 big val 驗證
 ```
+
+`scripts/grand_eval/` 是 v2 big 上的大合體評測台（`grand_bench.py`）和它共用的模組（B146 `lib146.py`、B152 `common152.py` 等）；issue #198 的腳本和 `scripts/humansl/eval_plan_a_sup.py`、`scripts/mfa_conformer/eval_plan_c_and_grand.py` 從這裡 import。腳本用 `GOWHO_ROOT` 找專案根目錄，跑之前先 `export GOWHO_ROOT=$(pwd)`。細節見 [final_submission.md](final_submission.md#對手社群圖與跨模態重排器issue-198)。
 
 ## 重現目前最佳
 
-最後一次上傳的檔案（Tier-2 大合體）另見 [final_submission.md](final_submission.md#重現從已存的中間產物)；下面是研究基準 B135。
+最後一次上傳的檔案（Tier-3：Tier-2 大合體換掉對手社群項）另見 [final_submission.md](final_submission.md#重現從已存的中間產物)；下面是研究基準 B135。
 
 [results.md](results.md#目前最佳2026-11-23) 的組合。官方考卷放在 `data/interim/official2/{pub2,priv2}/`（格式同評分集）。下面的 `<tag>` 是 `pub2`、`priv2`。
 
