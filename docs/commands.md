@@ -252,7 +252,46 @@ python scripts/check_submission.py runs/submissions/<檔名>.csv --ref <上次�
 - `rerank.stem`：設成一組 MoveSequenceModel 設定（如 `--set rerank.stem.dim=128 --set rerank.stem.layers=4 --set rerank.stem.heads=4 --set rerank.stem.ffn=512`）時，重排器的逐手 token 改由一個從零訓練的小序列模型產生、和重排器一起訓練（不設＝原本用凍結的 `rerank.encoder`，結果逐位不變）。`rerank.encoder` 仍要給：用來找 episode 鄰居，exact features 版本和 max_moves 也跟它。stem 存在重排器 checkpoint 裡，`rerank-score` 會自動用它。
 - `train.extra_store`：再加一個 store（例如 `data/processed/ogs`）的玩家進 episode；`train.extra_players`（`all` 或人數，用 `train.extra_seed` 抽）、`train.extra_max_games_per_player`（每人最多幾盤）、`train.extra_feature_cache`（這個 store 的 exact features 快取）。`train.max_handicap` 兩個 store 都套用。
 
+## 大合體成員（scripts/）
+
+最後上傳檔（[final_submission.md](final_submission.md)）另外三個家族的研究腳本。路徑、預設值寫在各腳本開頭；`runs/a1_humansl`、`runs/b160_*`、`runs/c1_mfaconformer` 是當時的輸出目錄。
+
+```bash
+# KataGo HumanSL 反事實落子殘差特徵（B158，issue #183）
+# 1. 四池殘差（自動下載 KataGo v1.15.0 的 b18c384nbt-humanv0.ckpt）
+python scripts/humansl/probe_humansl.py \
+  --data-root data --katago-dir /content/katago_humansl --out-dir runs/a1_humansl \
+  --pools val test pub2 priv2 --max-samples 40 --batch-size 256
+# 2. 訓練玩家 6,807 人 × 12 盤：監督式 WCCN／LDA 閉式解＋ArcFace 頭
+python scripts/humansl/train_humansl_head.py \
+  --data-root data --katago-dir /content/katago_humansl --emb-dir runs/a1_humansl \
+  --games-per-player 12 --max-samples 24 --batch-size 256 --epochs 35 --enroll-steps 300 --seed 42 \
+  --pools val test pub2 priv2
+# 3. 本地驗證（v2 big val／test，B135 全鏈）
+python scripts/humansl/eval_plan_a_sup.py
+
+# 雙流重排器（B159，issue #184）
+python scripts/dual_rerank/build_cand_pools.py      # 候選池分數矩陣
+python scripts/dual_rerank/train_dual_rerank.py \
+  --data-root data --runs-root runs --cache-dir /content/mfa_cache \
+  --out-dir runs/b160_dualrerank --base-scores-dir runs/b135_bundle \
+  --steps 25000 --lr 3e-4 --q-limit 256 --g-limit 768 --eval-g-limit 1024 \
+  --players-per-episode 12 --seed 160 --use-ogs --top-k 30 --score-pools val test pub2 priv2
+python scripts/dual_rerank/eval_plan_b.py           # 本地驗證
+
+# MFA-Conformer 身分模型（B160，issue #185；JAX，Colab TPU）
+bash scripts/mfa_conformer/run_plan_c.sh             # 預訓練 → ArcFace（6,807 人）→ 分池微調
+bash scripts/mfa_conformer/desk_run_plan_c_all12.sh  # 全員 8,007 人 12 epoch 版
+python scripts/mfa_conformer/eval_plan_c_and_grand.py
+
+# 超人版 KataGo 特徵（issue #188，沒有用在上傳檔）
+python scripts/katago_ai/probe_katago_ai.py
+python scripts/katago_ai/fit_katago_ai_lda.py
+```
+
 ## 重現目前最佳
+
+最後一次上傳的檔案（Tier-2 大合體）另見 [final_submission.md](final_submission.md#重現從已存的中間產物)；下面是研究基準 B135。
 
 [results.md](results.md#目前最佳2026-11-23) 的組合。官方考卷放在 `data/interim/official2/{pub2,priv2}/`（格式同評分集）。下面的 `<tag>` 是 `pub2`、`priv2`。
 
