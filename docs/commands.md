@@ -232,6 +232,7 @@ python -m gowho.cli ensemble-submit --config configs/ensemble.yaml --set ensembl
 - 段位先驗：`ensemble.rank_prior.model`（`rank-prior` 的輸出）、`embeddings`（`moveseq-eval` 加 `eval.opponent_embeddings=true` 存的檔，含 `{set}`）、`weight`（w，以分數矩陣的標準差為單位，`0` 為關閉）、`alpha`（各盤段位似然相乘前的次方，預設 0.5）。每盤對手的段位分布經配對核推成本人段位的似然，候選人的 gallery 與每題的題目盤各自相乘成段位後驗，在重排器之後、Sinkhorn 之前加上 w·sd·(log Σ P題·P候選 − log Σ P題·π)，π 是池內候選人後驗的平均
 - 段位先驗的第二個身分頭：`ensemble.rank_prior.extra_heads` 清單，每項 `{head, embeddings}`：`head` 是序列模型 checkpoint（`.pt`，取 `identity_head` 前面 train 類別）或 `rank-prior` 輸出檔（`.npz`），`embeddings` 是那個模型存的對手 embedding 檔；各頭對 train 類別的 softmax 平均後再依段位加總，配對核與類別段位用 `model` 的
 - 對手社群項：`ensemble.rank_prior.community.{weight, heads, min_confidence, threshold}`（weight `0` 或不設為關閉）。`heads` 是訓練棋的頭輸出（`a_opp`、`a_opp_rows`，同 `rank_prior.heads`），頭 softmax ≥ `min_confidence`（預設 0.9）的訓練棋連成對戰圖（對稱、每列除以度數）；題目盤與候選人 gallery 盤各自把認得出的對手（頭 softmax 平均 ≥ `threshold`，預設 0.5）以信心加權投票、沿圖擴散一步、L2 正規化，兩者 cosine 去掉每題平均（認不出對手的題目為 0）再除以標準差，加上 weight·sd·社群項（sd 和段位先驗同一個）。類別是 `splits`（預設 `data/interim/splits_v2.csv`）`class_splits`（預設 `[train]`）的玩家依 `player_idx` 排序，`store_dir` 預設 `data/processed/train`；只用訓練資料
+- 段位項的全員身分頭（B137）：`ensemble.rank_prior.wide_head.{head, embeddings, weight, store_dir}`（weight `0` 或不設為關閉）。`head` 的身分頭涵蓋 `store_dir`（預設 `data/processed/train`）全部玩家、依 `player_idx` 排（例如 B80all 的 8,007 類），類別段位讀那個 store 的 `meta.parquet`；對手段位分布改成 `(1 − weight)·extra_heads 平均 + weight·全員頭`，再套配對核。只改段位項，社群項照舊
 - `configs/ensemble_b135.yaml` 是目前最佳，步驟見[重現目前最佳](#重現目前最佳)；`configs/ensemble_b126.yaml`、`ensemble_b104.yaml` 是之前的最佳
 
 ## 重排器（rerank）設定鍵
@@ -298,6 +299,22 @@ python -m gowho.cli ensemble-submit --config configs/ensemble_b135.yaml
 - B90（第 5 步）的 `train.pool_weight_teacher` 與老師用的 `train.freeze_encoder`／`train.init_next_head` 還不在 dev（PR #164，分支 `feat/moveseq-pool-teacher-dev`），合併前要從那個分支跑
 - 檢查（2026-11-23）：用已存的序列分數、重排器分數、逐盤與對手 embedding 跑第 8 步，1,600 列和 results.md 列的提交檔逐列相同（MD5 也相同）；`ensemble_b126.yaml` 用同一份程式也逐列重現 B126 檔（對手 embedding 指到 `runs/b71_pool/emb/eval_b63c_<tag>.npz`）
 - B126（`configs/ensemble_b126.yaml`）只要第 1–3 步與第 7 步的配對核、B63c 對手 embedding
+
+## 重現最終提交檔（2026-11-24）
+
+最終上傳的檔是 B135 流程加三個改動。研究基準（[results.md](results.md)）仍然是 B135。
+
+1. B63c 那一格換成 B138：B63c 配方，`train.player_splits=[train,val,test]`（全員），訓練 24 epoch，輸出 `runs/moveseq_b63call24`。這一格出現在三個地方，都要換：序列成員、B126 混合、LR 逐盤 embedding。B112 拿掉，三個重排器在新的 B126 混合前 20 名重新打分。
+2. 加 B80all_enr 當第四個序列成員：B80 配方全員版（`runs/moveseq_nextmove_hd1all`），在 pub2、priv2 各自的候選池微調 300 步。
+3. 段位項加全員頭（`wide_head`，weight 1/3）：B80all 未微調的身分頭，配上它的對手 embedding（`runs/b71_pool/emb/eval_b80all_<tag>.npz`）。
+
+```bash
+python -m gowho.cli ensemble-submit --config configs/ensemble_final.yaml
+```
+
+- 設定檔裡的重排器分數（`runs/b138_ep24/sub/rr*_<tag>.npz`）、逐盤 embedding、B126 混合，都是研究腳本 `runs/b14b_all/submit14b.sh 2 2 runs/b138_ep24/sub` 產生的。它照上面的 1、2 依序跑 moveseq-eval、ensemble-submit、rerank-score
+- 全員重訓用的 `train.player_splits`、`train.resume_dir` 在 PR #177
+- 檢查（2026-11-24）：用已存的分數與 embedding 跑上面這行，1,600 列和提交檔逐列相同，MD5 也相同（`28b2a396…`）。`wide_head` 的 weight 設 0 時，會重現不含 B137 的版本
 
 ## 打分實驗台（CPU 可跑）
 

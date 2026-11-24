@@ -671,7 +671,8 @@ def _rank_prior_terms(cfg, tag: str, qids: np.ndarray, cids: np.ndarray):
     community = cfg.dotted("ensemble.rank_prior.community", None)
     if community is not None and not float(community.get("weight", 0.0)):
         community = None
-    if not extra and community is None:
+    wide = cfg.dotted("ensemble.rank_prior.wide_head", None)
+    if not extra and community is None and not wide:
         rank, other = pool_term(emb, model, alpha), None
     else:
         embs, heads = [emb], [model.head]
@@ -693,6 +694,7 @@ def _rank_prior_terms(cfg, tag: str, qids: np.ndarray, cids: np.ndarray):
             alpha,
             graph,
             threshold=float(community.get("threshold", 0.5)) if community else 0.5,
+            wide=_wide_head(cfg, read),
         )
     e_qids, e_cids = emb["qids"].astype(str), emb["cids"].astype(str)
     if set(e_qids) != set(qids) or set(e_cids) != set(cids):
@@ -701,6 +703,26 @@ def _rank_prior_terms(cfg, tag: str, qids: np.ndarray, cids: np.ndarray):
     c_pos = {c: i for i, c in enumerate(e_cids)}
     at = np.ix_([q_pos[q] for q in qids], [c_pos[c] for c in cids])
     return rank[at], None if other is None else other[at]
+
+
+def _wide_head(cfg, read):
+    """``ensemble.rank_prior.wide_head`` as ``heads_pool_terms``'s ``wide`` (or ``None``).
+
+    ``head`` is a checkpoint whose identity head covers every player of
+    ``store_dir`` in ``player_idx`` order (e.g. B80all, 8,007 classes);
+    class ranks come from that store's ``meta.parquet``. B137.
+    """
+    from .rankprior import load_head
+
+    item = cfg.dotted("ensemble.rank_prior.wide_head", None)
+    if not item or not float(item.get("weight", 0.0)):
+        return None
+    meta = pd.read_parquet(resolve(item.get("store_dir", "data/processed/train")) / "meta.parquet")
+    ranks = meta.groupby("player_idx")["rank_idx"].first().sort_index()
+    if not (ranks.index.to_numpy() == np.arange(len(ranks))).all():
+        raise SystemExit("wide_head: store player_idx is not 0..n-1")
+    head = load_head(resolve(item["head"]), len(ranks))
+    return read(item["embeddings"]), head, ranks.to_numpy(), float(item["weight"])
 
 
 def _opponent_graph(cfg, community: dict, n_classes: int):

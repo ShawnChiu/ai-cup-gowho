@@ -191,6 +191,28 @@ def test_one_head_matches_pool_term_and_two_heads_average():
         )
 
 
+def test_wide_head_mixes_rank_distribution_only():
+    model = _model()
+    pool = _pool()
+    base, _ = heads_pool_terms([pool], [model.head], model, 0.5)
+    same = (pool, model.head, np.asarray(model.class_rank), 0.0)
+    off, _ = heads_pool_terms([pool], [model.head], model, 0.5, wide=same)
+    assert np.array_equal(off, base)
+    # the same head as the wide one at any weight changes nothing (up to rounding)
+    mixed, _ = heads_pool_terms([pool], [model.head], model, 0.5, wide=same[:3] + (0.5,))
+    assert np.allclose(mixed, base, atol=1e-5)
+    # a wide head that reads every opponent as one class moves the term
+    blind = load_unit(np.tile(np.array([[0.0, 1.0, 0.0, 0.0]]), (4, 1)) + 1e-3 * np.eye(4))
+    moved, _ = heads_pool_terms(
+        [pool], [model.head], model, 0.5, wide=(pool, blind, np.asarray(model.class_rank), 0.5)
+    )
+    assert np.abs(moved).max() < np.abs(base).max()
+    with pytest.raises(ValueError, match="sizes differ"):
+        heads_pool_terms(
+            [pool], [model.head], model, 0.5, wide=(pool, blind, np.zeros(2, int), 0.5)
+        )
+
+
 def load_unit(w):
     return w / np.linalg.norm(w, axis=1, keepdims=True)
 
