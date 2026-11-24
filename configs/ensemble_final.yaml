@@ -1,0 +1,66 @@
+# 最終提交檔（2026-11-24）：B135 流程，B63c 格換 B138（B63call24，全員 24 epoch），
+# 加 B80all_enr 當第四個序列成員，段位項加 8,007 類 B80all 頭（wide_head，B137）。
+# 產生方式見 docs/commands.md「重現最終提交檔」。
+ensemble:
+  backend:
+    shrinkage: 10.0
+    hubness: 0.5
+    hubness_k: 30
+  cnn_groups:
+  - weight: 0.5
+    files:
+    - runs/seq_proto/emb/emb_{set}.npz
+    - runs/seq_proto/emb/emb_ep16_{set}.npz
+    - runs/seq_proto/emb/emb_ep13_{set}.npz
+  - weight: 0.5
+    in_eval: false
+    files:
+    - runs/seq_proto/emb/emb_old_hd18_{set}.npz
+    - runs/seq_proto/emb/emb_old_color2_{set}.npz
+    - runs/seq_proto/emb/emb_old_lp_{set}.npz
+    - runs/seq_proto/emb/emb_old_sqrt_{set}.npz
+  seq_files:
+  - runs/moveseq_b63call24/scores_{set}.npz
+  - runs/b80_hd1_{set}_s300/scores_{set}.npz
+  - runs/moveseq_b90_wpool/scores_{set}.npz
+  - runs/b14b_b80all_{set}_s300/scores_{set}.npz
+  seq_weight: 1.0
+  save_scores: runs/ensemble_final/ens_final_{set}.npz
+  rerank:
+  - files:
+    - runs/b138_ep24/sub/rr78_{set}.npz
+    - runs/b138_ep24/sub/rr80_{set}.npz
+    weight: 0.25
+  - file: runs/b138_ep24/sub/rr131_{set}.npz
+    weight: 0.125
+  rank_prior:
+    model: runs/b126_opprank/rank_prior.npz
+    embeddings: runs/b71_pool/emb/eval_b63c_{set}.npz
+    extra_heads:
+    - head: runs/moveseq_nextmove_hd1/final.pt
+      embeddings: runs/b71_pool/emb/eval_b80raw_{set}.npz
+    wide_head:
+      head: runs/moveseq_nextmove_hd1all/final.pt
+      embeddings: runs/b71_pool/emb/eval_b80all_{set}.npz
+      weight: 0.3333333333333333
+    weight: 0.5
+    alpha: 0.5
+    community:
+      weight: 0.2
+      heads: runs/b120_opplabel/heads.npz
+      min_confidence: 0.9
+      threshold: 0.5
+  sinkhorn_temperature: 0.03
+  sinkhorn_second_slot: 5.0
+  local_rerank:
+    weight: 0.5
+    c: 0.03
+    embeddings:
+    - runs/b138_ep24/sub/games_b63call24_{set}.npz
+    - runs/b104_pipeline/games_b80enr_{set}.npz
+  submit:
+    sets:
+    - pub2
+    - priv2
+    base: runs/submissions/20261122_v2_seqonly_rerankB78025_twoslot003l5_postLR05_oldB82w10.csv
+    out: runs/submissions/ensemble_final.csv

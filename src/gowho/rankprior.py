@@ -375,6 +375,7 @@ def heads_pool_terms(
     graph=None,
     *,
     threshold: float = 0.5,
+    wide: tuple[dict, np.ndarray, np.ndarray, float] | None = None,
 ) -> tuple[np.ndarray, np.ndarray | None]:
     """``(rank term, community term or None)`` with the opponent read by several heads.
 
@@ -383,6 +384,11 @@ def heads_pool_terms(
     over the training classes are averaged. The kernel and the class ranks are
     ``model``'s. With one head the rank term equals :func:`pool_term`'s up to
     float32 rounding.
+
+    ``wide = (emb, head, class_rank, weight)`` adds a head over a wider class
+    set (e.g. every player of the store, B137): the opponent's rank
+    distribution becomes ``(1 - weight)·heads + weight·wide`` before the
+    kernel. Only the rank term changes; the community term keeps ``heads``.
     """
     first = embs[0]
     for emb in embs:
@@ -406,14 +412,29 @@ def heads_pool_terms(
 
     p_gal, p_q = probs("opp_gal"), probs("opp_q")
     onehot = np.eye(model.n_ranks)[np.asarray(model.class_rank)]
+    if wide is not None:
+        w_emb, w_head, w_rank, w_weight = wide
+        for key in ("gal_owner", "gal_black", "gal_hd1", "q_question", "q_black", "q_hd1"):
+            if not np.array_equal(w_emb[key], first[key]):
+                raise ValueError(f"wide head embedding file differs in {key}")
+        if len(w_rank) != len(w_head):
+            raise ValueError("wide head: class_rank and head sizes differ")
+        w_onehot = np.eye(model.n_ranks)[np.asarray(w_rank)]
 
-    def posterior(p, black, hd1, groups, n):
-        likelihood = game_likelihood(p @ onehot, first[hd1], first[black], model.kernel)
+    def rank_dist(p, side):
+        dist = p @ onehot
+        if wide is not None and w_weight:
+            wide_p = opponent_class_probs(w_emb[side], w_head, scale=model.scale)
+            dist = (1 - w_weight) * dist + w_weight * (wide_p @ w_onehot)
+        return dist
+
+    def posterior(dist, black, hd1, groups, n):
+        likelihood = game_likelihood(dist, first[hd1], first[black], model.kernel)
         return rank_posteriors(likelihood, first[groups], n, alpha)
 
     rank = rank_prior_term(
-        posterior(p_q, "q_black", "q_hd1", "q_question", n_q),
-        posterior(p_gal, "gal_black", "gal_hd1", "gal_owner", n_c),
+        posterior(rank_dist(p_q, "opp_q"), "q_black", "q_hd1", "q_question", n_q),
+        posterior(rank_dist(p_gal, "opp_gal"), "gal_black", "gal_hd1", "gal_owner", n_c),
     )
     if graph is None:
         return rank, None

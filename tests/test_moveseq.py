@@ -35,6 +35,7 @@ from gowho.moveseq.training import (  # noqa: E402
 )
 from gowho.sgf import moves_to_sgf  # noqa: E402
 from gowho.utils.config import Config  # noqa: E402
+from gowho.utils.seed import seed_everything  # noqa: E402
 
 N_GAMES = 6
 N_MOVES = 40
@@ -316,6 +317,20 @@ def test_train_writes_a_loadable_checkpoint(cfg, tmp_path):
     assert np.isfinite(embeddings).all()
 
 
+def test_player_splits_adds_the_players_of_other_splits(cfg, tmp_path):
+    pd.DataFrame(
+        {"player_idx": [0, 1], "split": ["train", "val"], "is_candidate": [False, False]}
+    ).to_csv(cfg.get_path("split.path"), index=False)
+    only_train = load_checkpoint(train_moveseq(cfg), torch.device("cpu"))
+    assert only_train.identity_head.weight.shape == (1, 16)
+
+    cfg["train"]["player_splits"] = ["train", "val"]
+    cfg["train"]["checkpoint"] = str(tmp_path / "tv" / "final.pt")
+    cfg["train"]["checkpoint_dir"] = str(tmp_path / "tv")
+    both = load_checkpoint(train_moveseq(cfg), torch.device("cpu"))
+    assert both.identity_head.weight.shape == (2, 16)
+
+
 def test_unknown_model_setting_is_an_error(cfg):
     cfg["moveseq"]["layer"] = 2
     with pytest.raises(ValueError, match="unknown moveseq settings"):
@@ -527,6 +542,28 @@ def test_train_with_weight_average_saves_the_average(cfg):
     assert not torch.equal(plain.identity_head.weight, averaged.identity_head.weight)
     embeddings = encode_sgfs(averaged, [moves_to_sgf(_spread_game(0))], ["B"])
     assert np.isfinite(embeddings).all()
+
+
+def test_resume_dir_carries_on_where_the_run_stopped(cfg, tmp_path):
+    cfg["train"]["epochs"] = 3
+    cfg["train"]["ema_decay"] = 0.9
+
+    def train():
+        seed_everything(0)  # as the CLI does: the model's initialisation and dropout
+        return torch.load(train_moveseq(cfg), weights_only=False)["state"]
+
+    straight = train()
+    cfg["train"]["resume_dir"] = str(tmp_path / "resume")
+    train()  # leaves resume.pt from epoch 2 behind, as a crash in epoch 3 would
+    saved = torch.load(tmp_path / "resume" / "resume.pt", weights_only=False)
+    assert saved["epoch"] == 2
+    resumed = train()
+
+    for name, tensor in straight.items():
+        torch.testing.assert_close(resumed[name], tensor, msg=name)
+    cfg["train"]["epochs"] = 4
+    with pytest.raises(ValueError, match="steps, not"):
+        train_moveseq(cfg)
 
 
 def test_max_handicap_drops_games_above_it(cfg):
