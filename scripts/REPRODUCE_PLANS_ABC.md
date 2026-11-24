@@ -34,6 +34,8 @@ python scripts/final_assembly/check_loo_plan_b.py
 python scripts/final_assembly/check_loo_plan_c.py
 
 # 4. 生成並稽核最終 Tier-2 Final 大合體提交 CSV（先以 Tier-2 Grand Top-30 聯集重打 Plan B）
+#    下面只是最後一步；前面要先跑「不含 Plan B 的分數 → 候選池 → Plan B 重打」三步，
+#    並加 --plan-b-25k-dir／--plan-b-all-dir 指到重打的輸出，完整指令見 docs/final_submission.md。
 python scripts/final_assembly/build_grand_submission.py \
   --tag tier2_final --family1 4way --plan-c blend8020 --plan-b blend5050 \
   --plan-a 8007 --opp-heads b63c,b80raw,b80all,b63call24,mfa_all12 \

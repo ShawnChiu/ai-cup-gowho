@@ -249,6 +249,8 @@ python -m gowho.cli ensemble-submit --config configs/ensemble.yaml --set ensembl
 
 ## 重現目前最佳
 
+最後一次上傳的檔案（Tier-2 大合體）另見 [final_submission.md](final_submission.md#重現從已存的中間產物)；下面是研究基準 B135。
+
 [results.md](results.md#目前最佳2026-11-23) 的組合。官方考卷放在 `data/interim/official2/{pub2,priv2}/`（格式同評分集）。下面的 `<tag>` 是 `pub2`、`priv2`。
 
 ```bash
