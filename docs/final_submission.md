@@ -182,14 +182,26 @@ python scripts/cross_modal_rerank/eval_f2_grand.py      # v2 big val 掃混合�
 ## 尚未進 repo 的部分
 
 - B138 出檔混合：`runs/b138_ep24/sub/` 的 `ens_final_{pool}.npz`、重排器 B78／B110／B131 在它前 20 名的分數（`rr*_{pool}.npz`）與逐盤 embedding，是研究腳本 `runs/b14b_all/submit14b.sh 2 2 runs/b138_ep24/sub` 產生的。這支腳本寫死兩個 worktree 的 `src`（PR #187 的 `feat/ensemble-final` 與 PR #177 的 `feat/moveseq-full-retrain`），還沒整理成 repo 裡的指令。
-- MFA-Conformer 的 JAX／Flax／Optax 版本沒有記錄（Colab TPU v5e-1 當時的預設映像）。
+- MFA-Conformer 訓練 log 沒有印套件版本。同期 Colab TPU 映像的版本見下方「環境」，那是 colab-cli 的歷史紀錄，不是訓練 log 本身；Optax 版本沒有任何紀錄。
 - `b18c384nbt-humanv0.ckpt` 桌機沒有存檔，沒有算雜湊；以 KataGo v1.15.0 release 頁面的檔案為準。
-- 跨模態雙流重排器訓練時 Colab 上的 torch 版本沒有記錄（log 只記了 L4、bf16 autocast）。
+- 跨模態雙流重排器訓練時 Colab 上的 torch 版本沒有記錄（log 只記了 L4、bf16 autocast，以及套件路徑 `/usr/local/lib/python3.13/dist-packages/torch`）。下方「環境」的 Colab GPU 版本是事後另開實例查的。
 - 其他研究腳本的 import 還指向只在 `runs/` 的目錄：`scripts/final_assembly/check_loo_*.py`（`runs/b134_oppcomm`、`runs/b116_rerank_enroll`、`runs/b127_offloo`、`runs/final_grand`）、`scripts/dual_rerank/` 的評測腳本與 `scripts/mfa_conformer/eval_grand_upgrades.py`（`runs/b152_psda_xtrans`、`runs/b146_midlayer` 等）；`scripts/humansl/eval_plan_a_b135.py`、`fit_all8007_humansl.py`、`scripts/dual_rerank/{build_cand_pools,eval_plan_b,eval_plan_b25k}.py`、`eval_grand_upgrades.py` 的 `ROOT` 仍寫死 Linux 路徑。issue #198 用到的那條鏈（`grand_bench.py` → `eval_plan_a_sup.py`、`eval_plan_a_wccn.py`、`eval_plan_c_and_grand.py`）已改成讀 `scripts/grand_eval/` 與 `GOWHO_ROOT`。
 
 ## 環境
 
 桌機（Windows 11、RTX 3070 Ti 8 GB）：Python 3.11.16、torch 2.11.0+cu128、numpy 2.4.6、scipy 1.17.1、pandas 3.0.5、scikit-learn 1.9.1。完整套件版本見 [env/gowho_win64_20261124.yml](env/gowho_win64_20261124.yml)（`conda env export`，只用來對版本；建環境照 README「快速開始」）。MFA-Conformer 用 JAX／Flax 在 Colab TPU v5e-1 訓練。
+
+Colab 的版本（Colab 預設映像會更新，下面不保證等於當時訓練用的映像）：
+
+| | Colab GPU 預設映像 | Colab TPU 映像 |
+|---|---|---|
+| 來源 | 2026-11-25 另開 T4 實例實測（colab-cli 歷史 `check-ver.jsonl`） | colab-cli 歷史 `gowho-gpu.jsonl`（2026-11-23）、`tmp-v6.jsonl`（2026-11-24，V6E1） |
+| Python | 3.13.16 | 3.13 |
+| torch | 2.14.1+cu130（CUDA 13.0、cuDNN 92800、driver 580.82.07） | 2.14.1+cpu |
+| numpy／scipy／pandas／scikit-learn | 2.4.6／1.16.3／2.2.3／1.6.1 | — |
+| JAX／Flax／Optax／Numba | 0.11.1／0.11.2／0.2.8／0.64.0 | 0.11.2／0.11.2／—／0.68.1 |
+
+跨模態雙流重排器在 Colab L4 上用預設 GPU 映像（Python 3.13）訓練；HumanSL 特徵（B158）的 Colab L4 工作也一樣沒有印 torch 版本。colab-cli 歷史紀錄在 polaris 的 `~/.config/colab-cli/history/`，不在 repo。
 
 ## 外部資源
 
