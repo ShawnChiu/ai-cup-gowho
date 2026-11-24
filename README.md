@@ -28,6 +28,7 @@ Public 分數是兩份考卷的平均。
 | [model_overview.md](docs/model_overview.md) | 模型架構、訓練、推論 |
 | [results.md](docs/results.md) | 目前最佳組合與評分方式 |
 | [commands.md](docs/commands.md) | 所有指令與設定，含重現目前最佳 |
+| [final_submission.md](docs/final_submission.md) | 最後一次上傳的檔案：組成、權重 MD5、重現步驟、環境與外部資源 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 開發約定、PR 流程、文件同步規則 |
 
 ## 快速開始
@@ -135,6 +136,11 @@ scripts/
   epoch_sweep.py     每個 epoch × 評分集的 loss 與準確率
   plot_sweep.py      把 sweep 結果畫成圖
   plot_runs.py       多個 run 並排比較
+  humansl/           KataGo HumanSL 反事實落子殘差特徵（B158）
+  katago_ai/         超人版 KataGo 特徵（issue #188，沒採用）
+  dual_rerank/       雙流重排器（B159）
+  mfa_conformer/     MFA-Conformer 身分模型，JAX（B160）
+  final_assembly/    最後上傳檔的出檔程式與官方池留一法檢查
 tests/
   reference_board.py   獨立的 naive 圍棋實作，交叉驗證 board.py
 ```
