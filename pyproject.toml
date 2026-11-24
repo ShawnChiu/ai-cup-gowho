@@ -24,16 +24,16 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 # 最後上傳檔用的研究腳本（docs/final_submission.md）：原樣保留以便逐位元重現，不做風格修正
-"scripts/{humansl,katago_ai,dual_rerank,mfa_conformer,final_assembly}/*.py" = [
+"scripts/{humansl,katago_ai,dual_rerank,mfa_conformer,final_assembly,opp_community,cross_modal_rerank,grand_eval}/*.py" = [
     "E402", "E702", "E731", "E741", "I001", "F401", "F541", "F841",
-    "B007", "B023", "SIM102", "SIM108", "SIM115", "SIM300",
+    "B007", "B023", "SIM102", "SIM108", "SIM115", "SIM300", "E401", "UP037",
 ]
 
 [tool.black]
 line-length = 100
 target-version = ["py311"]
 # 最後上傳檔用的研究腳本原樣保留（見 ruff per-file-ignores）
-extend-exclude = "^/scripts/(humansl|katago_ai|dual_rerank|mfa_conformer|final_assembly)/"
+extend-exclude = "^/scripts/(humansl|katago_ai|dual_rerank|mfa_conformer|final_assembly|opp_community|cross_modal_rerank|grand_eval)/"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

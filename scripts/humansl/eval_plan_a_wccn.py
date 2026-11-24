@@ -10,14 +10,16 @@ Strictly ZERO query leakage:
 from __future__ import annotations
 
 import argparse
+import os
 import sys
 from pathlib import Path
 
 import numpy as np
 
-ROOT = Path("/home/shawn/Projects/ai_cup_gowho")
+ROOT = Path(os.environ.get("GOWHO_ROOT", "/home/shawn/Projects/ai_cup_gowho"))
+_SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(ROOT / "runs/b152_psda_xtrans"))
+sys.path.insert(0, str(_SCRIPTS / "grand_eval"))
 sys.path.insert(0, str(ROOT / "runs/b153_sharedgames"))
 
 from common152 import Split152, build_opponent_graph, format_breakdown, format_diff

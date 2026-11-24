@@ -11,6 +11,7 @@ Evaluates strictly with VAL selection -> BLIND TEST confirmation (orig & xb_disj
 
 from __future__ import annotations
 
+import os
 import pickle
 import sys
 from pathlib import Path
@@ -18,10 +19,11 @@ from pathlib import Path
 import numpy as np
 from sklearn.linear_model import LogisticRegression
 
-ROOT = Path("/home/shawn/Projects/ai_cup_gowho")
+ROOT = Path(os.environ.get("GOWHO_ROOT", "/home/shawn/Projects/ai_cup_gowho"))
+_SCRIPTS = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
-sys.path.insert(0, str(ROOT / "runs/b152_psda_xtrans"))
-sys.path.insert(0, str(ROOT / "runs/a1_humansl"))
+sys.path.insert(0, str(_SCRIPTS / "grand_eval"))
+sys.path.insert(0, str(_SCRIPTS / "humansl"))
 
 from common152 import Split152, build_opponent_graph, format_breakdown, format_diff
 import lib146 as L
