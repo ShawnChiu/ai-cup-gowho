@@ -346,6 +346,7 @@ def main():
     ap.add_argument("--players-per-episode", type=int, default=12)
     ap.add_argument("--seed", type=int, default=160)
     ap.add_argument("--use-ogs", action="store_true")
+    ap.add_argument("--player-splits", nargs="+", default=["train"])
     ap.add_argument("--resume", type=Path, default=None)
     ap.add_argument("--score-only", type=Path, default=None)
     ap.add_argument("--top-k", type=int, default=30)
@@ -377,7 +378,8 @@ def main():
             print(f"Resumed DualStreamReranker weights from {args.resume} (prev_step={ck.get('step')})", flush=True)
         store = GameStore.open(args.data_root / "processed/train")
         splits = load_splits(args.data_root / "interim/splits_v2.csv")
-        train_players = np.sort(splits.loc[splits["split"] == "train", "player_idx"].to_numpy())
+        train_players = np.sort(splits.loc[splits["split"].isin(args.player_splits), "player_idx"].to_numpy())
+        print(f"Selected {len(train_players)} players from splits={args.player_splits}", flush=True)
         by_p = select_rows(store.meta, max_handicap=1, seed=args.seed)
         need = 15
         players = [p for p in train_players if len(by_p.get(int(p), ())) >= need]
@@ -420,7 +422,7 @@ def main():
             return pad_games(games, MAX_MOVES), np.array(bl), np.array(hd), np.stack(fs)
 
         # Hard negatives via B63c prototypes (cached to avoid recompute)
-        nb_cache = args.cache_dir / f"neighbours_ogs{int(args.use_ogs)}_s{args.seed}.npy"
+        nb_cache = args.cache_dir / f"neighbours_n{len(players)}_ogs{int(args.use_ogs)}_s{args.seed}.npy"
         if nb_cache.exists():
             neighbours = np.load(nb_cache)
             assert len(neighbours) == len(players), f"stale neighbours cache {len(neighbours)} != {len(players)}"
