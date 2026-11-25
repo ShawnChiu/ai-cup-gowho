@@ -252,6 +252,21 @@ python scripts/check_submission.py runs/submissions/<檔名>.csv --ref <上次�
 - `rerank.stem`：設成一組 MoveSequenceModel 設定（如 `--set rerank.stem.dim=128 --set rerank.stem.layers=4 --set rerank.stem.heads=4 --set rerank.stem.ffn=512`）時，重排器的逐手 token 改由一個從零訓練的小序列模型產生、和重排器一起訓練（不設＝原本用凍結的 `rerank.encoder`，結果逐位不變）。`rerank.encoder` 仍要給：用來找 episode 鄰居，exact features 版本和 max_moves 也跟它。stem 存在重排器 checkpoint 裡，`rerank-score` 會自動用它。
 - `train.extra_store`：再加一個 store（例如 `data/processed/ogs`）的玩家進 episode；`train.extra_players`（`all` 或人數，用 `train.extra_seed` 抽）、`train.extra_max_games_per_player`（每人最多幾盤）、`train.extra_feature_cache`（這個 store 的 exact features 快取）。`train.max_handicap` 兩個 store 都套用。
 
+## 第一輪測試題（pub_、priv_）
+
+上傳檔的舊題 800 列只用 B63c 與 B80_enr 兩個序列模型，Hungarian 取第 1 名、Sinkhorn 排第 2～5 名（做法見 [model_overview.md](model_overview.md#推論)，重跑檢查見 [final_submission.md](final_submission.md#舊題pub_priv_)）。
+
+```bash
+python scripts/final_assembly/prep_official1.py      # 官方舊題 → data/interim/official1/{pub,priv}
+# GPU 約 30 分：B63c 推論、B80 在兩池各微調 300 步再推論，最後出檔；runs/b82_b80_off<pool>_s300 已存在就只推論
+bash scripts/final_assembly/run_old_questions.sh runs/oldq <base-csv> <輸出 csv> [對照 csv]
+# CPU：讀已存的分數（預設 runs/b82_oldq/{b63c,b80_enr}_<pool>.npz）只重出最後一步
+python scripts/final_assembly/build_old_questions.py --base-csv <base-csv> --out <輸出 csv> [--ref <對照 csv>]
+```
+
+- `--base-csv` 是 1,600 列的檔，新題列原樣保留，只換舊題 800 列；`--ref` 只比對舊題列，不同就結束碼 1
+- 分數尺度預設用當時 CNN 混合分數的標準差（只影響第 2～5 名）；有 `runs/b82_oldq/emb_off/` 的 CNN embedding 時可用 `--cnn-dir` 重算
+
 ## 大合體成員（scripts/）
 
 最後上傳檔（[final_submission.md](final_submission.md)）另外三個家族與對手社群圖的研究腳本。路徑、預設值寫在各腳本開頭；`runs/a1_humansl`、`runs/b160_*`、`runs/c1_mfaconformer` 是當時的輸出目錄。
@@ -356,7 +371,7 @@ python -m gowho.cli ensemble-submit --config configs/ensemble_b135.yaml
 
 - CNN 成員（`configs/ensemble_b135.yaml` 的 `cnn_groups`）只用來定分數尺度（`seq_weight` 1.0），沿用已存好的 embedding
 - 序列模型 12 epoch 各約 6 小時（3070 Ti），重排器各約 2.5 小時；微調 300 步、打分、LR 重排都只要幾分鐘
-- 第一輪測試題（pub_、priv_）不在 `ensemble.submit.sets`，從 `ensemble.submit.base` 帶入（見 [results.md](results.md#目前最佳2026-11-23)）
+- 第一輪測試題（pub_、priv_）不在 `ensemble.submit.sets`，從 `ensemble.submit.base` 帶入；那 800 列用 `scripts/final_assembly/build_old_questions.py` 產生（見下方「第一輪測試題」）
 - 三個重排器都在 B126 的混合分數（B63c＋B80_enr，第 3 步用 `ensemble_b104.yaml` 存的 `ens_<tag>.npz`）前 20 名打分，不是 B135 的三成員混合；研究時就這樣做，重打會改變結果
 - 第 7 步的 `rank-prior` 讀 B120 存的頭輸出，選到的 835,384 盤、配對核與頭權重和研究時的結果逐位元相同；社群項的對戰圖也讀同一個 `heads.npz`
 - B90（第 5 步）的 `train.pool_weight_teacher` 與老師用的 `train.freeze_encoder`／`train.init_next_head` 還不在 dev（PR #164，分支 `feat/moveseq-pool-teacher-dev`），合併前要從那個分支跑
