@@ -25,7 +25,7 @@
 
 p 是每題改抽「同組裡已出現過的玩家」的機率（正式題組有人出現兩次，p = 0.08 接近實況）；p = 0 即一人一題。對 B126 的差（p = 0.08）：val +0.0084（成對 sd 0.0027）、b93 test +0.0121（sd 0.0018）、v2 big test +0.0078（sd 0.0024），1 盤題最多。分數偏樂觀的地方：前 5 名重排、段位先驗、社群項與第三個重排器的權重都在 v2 big val 上選；B131、B134 在合併前已在 b93 test 上看過，b93 不算獨立確認。
 
-提交檔 `runs/submissions/20261123_v2_bundle5_b63cenr_b90_rf110_rr131_opprank2h05_oppcomm02_twoslot003l5_postLR05_oldB82w10.csv`。新題（pub2、priv2）由 `ensemble-submit` 產生；第一輪測試題（pub_、priv_）沿用同一份檔案裡的列，做法是 B63c 與 B80 兩個序列成員在舊題上打分後用匈牙利法取第 1 名、Sinkhorn 取第 2–5 名（還不在 `src/`）。
+提交檔 `runs/submissions/20261123_v2_bundle5_b63cenr_b90_rf110_rr131_opprank2h05_oppcomm02_twoslot003l5_postLR05_oldB82w10.csv`。新題（pub2、priv2）由 `ensemble-submit` 產生；第一輪測試題（pub_、priv_）沿用同一份檔案裡的列，做法是 B63c 與 B80 兩個序列成員在舊題上打分後用匈牙利法取第 1 名、Sinkhorn 取第 2–5 名（`scripts/final_assembly/build_old_questions.py`，見 [commands.md](commands.md#第一輪測試題pub_priv_)）。
 
 ## 評分方式
 

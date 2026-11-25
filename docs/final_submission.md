@@ -17,7 +17,7 @@
 | 出檔程式 | `scripts/final_assembly/build_tier3_submission.py` | `scripts/final_assembly/build_grand_submission.py` |
 | 上傳前檢查 | `scripts/check_submission.py`，`--ref` 為 Tier-2 檔，全部 PASS | `scripts/check_submission.py`（PR #193），以上一份最終候選檔當 `--ref`，全部 PASS |
 
-新題（pub2、priv2）由大合體流程產生。舊題（pub_、priv_）直接沿用上一份最終候選檔（`--base-csv`，B138＋B80all 第四成員＋B137 段位項，`configs/ensemble_final.yaml`，PR #187），逐列相同；Tier-3 以 Tier-2 檔當 `--base-csv`，舊題一樣不變。
+新題（pub2、priv2）由大合體流程產生。舊題（pub_、priv_）走另一條比較簡單的路徑，只用 B63c 與 B80_enr 兩個序列模型，見下面[舊題](#舊題pub_priv_)一節。出檔程式不會重算舊題，而是從 `--base-csv` 把那 800 列原樣複製過來：Tier-2 的 base 是上一份最終候選檔（`configs/ensemble_final.yaml`，PR #187），Tier-3 的 base 是 Tier-2 檔。這幾份檔的舊題列和 2026-11-21 的 `20261121_v2_seqonly_b63cb80enr_rerankB78025_twoslot003l5_oldB82w10.csv` 逐格相同，所以 B138、B80all、B137 和大合體都沒有用在舊題。
 
 大合體在 B138 出檔混合之上加三個家族：
 
@@ -92,6 +92,26 @@ $PY scripts/check_submission.py runs/submissions/20261124_grand_tier3_f1ppr2.csv
 
 - Tier-2：只重跑第 4 步、四步全跑（第 3 步用 GPU）兩種，MD5 都和上傳檔相同（`a509afbf…`），1,600 列逐列相同。
 - Tier-3：用 repo 裡的 `build_tier3_submission.py` 跑第 6 步，MD5 和上傳檔相同（`38a55f93…`）；第 7 步全部 PASS。不給 `--comm-mode`（預設 `tier2_2h_6807`）並加 `--verify-tier2-repro` 時，同一支程式重現 Tier-2（MD5 `a509afbf…`，分數最大差 1.8e-7）。
+
+### 舊題（pub_、priv_）
+
+400 位候選人各 100 盤黑棋、題目 5～20 盤黑棋。做法（[model_overview.md](model_overview.md#推論)）：B63c 與 B80_enr 的分數平均 → 整個矩陣標準化 → Hungarian 取第 1 名、Sinkhorn 排第 2～5 名。
+
+```bash
+# 官方舊題整理成評分集目錄格式（answers.csv 只是佔位，不拿來評分）
+python scripts/final_assembly/prep_official1.py
+
+# 從權重重跑（GPU 約 30 分）：B63c 推論、B80 在兩池各微調 300 步再推論，最後出檔
+bash scripts/final_assembly/run_old_questions.sh runs/oldq <base-csv> <輸出 csv> [對照 csv]
+
+# 只重出最後一步（CPU，讀已存的分數）
+python scripts/final_assembly/build_old_questions.py --base-csv <base-csv> --out <輸出 csv> \
+  --ref runs/submissions/20261124_grand_tier3_f1ppr2.csv
+```
+
+- 研究時程式是 `combine(cnn, seq, seq_weight=1.0)`：CNN 的權重是 0，只拿 CNN 混合分數的標準差當尺度。這個尺度不影響第 1 名，只影響 Sinkhorn 的有效溫度。`build_old_questions.py` 直接用當時兩池的標準差（pub 0.08271114871883146、priv 0.08271693399235358），有那 7 個 CNN 成員的 embedding（`runs/b82_oldq/emb_off/`）時可以用 `--cnn-dir` 重算，結果相同。
+- 第 1 名假設一題對一人。Public 那一半由提交結果證實；Private 那一半沒有證據。不做這個假設、每題直接取最高分時，priv_ 只有 1／400 題的第 1 名不同（那題第 1、2 名的分數差 0.01 個標準差）。
+- 重跑檢查（2026-11-25 桌機）：讀已存的分數重出，舊題 800 列和 Tier-3 上傳檔逐格相同，整檔 MD5 也相同（base 用 Tier-3 檔時）；`--cnn-dir` 重算尺度也相同；`prep_official1.py` 的輸出和原本的 `data/interim/official1/` 逐位元相同。從權重跑 `run_old_questions.sh`（GPU）：用已存的微調權重只推論時，兩個模型的分數和研究時逐位元相同（最大差 0），800 列全部相同；重新微調 B80 300 步時，分數最大差約 9e-4（相關 0.999998），第 1 名 800 題全部相同，有 7 列的第 2～5 名順序不同（前 5 名集合不同的有 2 題）。GPU 微調本身不是逐位元可重現，差異只在這個量級。
 
 ### Tier-3 改了什麼
 
@@ -169,6 +189,8 @@ python scripts/cross_modal_rerank/eval_f2_grand.py      # v2 big val 掃混合�
 | 序列成員 B80_enr（分池微調 300 步） | `runs/b80_hd1_{pub2,priv2}_s300/final.pt` | pub2 `8f7c42fb…`、priv2 `fda0e34b…` | commands.md「重現目前最佳」第 2 步 |
 | 序列成員 B80all_enr（全員版 B80，分池微調） | `runs/b14b_b80all_{pub2,priv2}_s300/final.pt` | pub2 `35128aed…`、priv2 `41c10c97…` | PR #177，issue #28、#170 |
 | 序列成員 B90 | `runs/moveseq_b90_wpool/final.pt` | `c73df549fb13629aef40350434cf294c` | commands.md「重現目前最佳」第 5 步 |
+| 舊題序列成員 B63c（未微調） | `runs/moveseq_nextmove_arc12/final.pt` | `907f81f780493387f212615521431d7e` | commands.md「重現目前最佳」第 1 步 |
+| 舊題序列成員 B80_enr（在舊題兩池各微調 300 步） | `runs/b82_b80_off{pub,priv}_s300/final.pt`（初始化：`runs/moveseq_nextmove_hd1/final.pt`） | pub `a44214e0488167e0ba2f9dc97bd339ae`、priv `e15ed05ace8521b3fedccbd04311634d` | `scripts/final_assembly/run_old_questions.sh` |
 | 對手頭 B80raw／B80all | `runs/moveseq_nextmove_hd1/final.pt`、`runs/moveseq_nextmove_hd1all/final.pt` | `778a496d…`、`121e83d0…` | 同上 |
 | 段位配對核 | `runs/b126_opprank/rank_prior.npz` | `fd5eb92bac35b24796ccfdee1011d272` | `rank-prior` 指令 |
 | 重排器 B78／B110／B131 | `runs/rerank_b63c/final.pt`、`runs/rerank_b80/final.pt`、`runs/b131_ogsrr/model/final.pt` | `0da6d910…`、`d33c533a…`、`71ddf8a8…` | commands.md「重現目前最佳」第 3、6 步 |
