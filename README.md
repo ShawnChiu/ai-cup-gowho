@@ -25,11 +25,10 @@ Public 分數是兩份考卷的平均。
 |---|---|
 | [competition.md](docs/competition.md) | 官方規則、時程、資料與上傳格式、Q&A 全文 |
 | [data.md](docs/data.md) | 資料概況、前處理、切分、外部棋譜 |
-| [model_overview.md](docs/model_overview.md) | 模型架構、訓練、推論 |
+| [model_overview.md](docs/model_overview.md) | 方法：各模型的架構、訓練目標、打分公式與融合各段的原理 |
 | [results.md](docs/results.md) | 目前最佳組合與評分方式 |
 | [commands.md](docs/commands.md) | 所有指令與設定，含重現目前最佳 |
-| [final_submission.md](docs/final_submission.md) | 最後一次上傳的檔案：組成、權重 MD5、重現步驟、環境與外部資源 |
-| [final_method.md](docs/final_method.md) | 最後一次上傳每一段怎麼算分：打分公式、各成員設定、融合與後處理參數 |
+| [final_submission.md](docs/final_submission.md) | 最後一次上傳怎麼做的：流程與參數值、成員權重與訓練設定、MD5、重現步驟、環境與外部資源 |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | 開發約定、PR 流程、文件同步規則 |
 
 ## 快速開始
