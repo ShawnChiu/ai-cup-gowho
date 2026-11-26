@@ -2,6 +2,8 @@
 
 在 repo 根目錄、`gowho` 環境下執行，Windows 與 Linux 相同。第一次安裝見 [README](../README.md#快速開始)。
 
+這份文件負責指令、設定鍵與預設值。方法原理見 [model_overview.md](model_overview.md)，資料與評分集見 [data.md](data.md)，最後一次上傳用的參數值與權重見 [final_submission.md](final_submission.md)。
+
 ```bash
 python -m gowho.cli <指令> --config <yaml> [--set key=value ...]
 ```

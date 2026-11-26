@@ -8,7 +8,7 @@ train_*.csv（1.3 GB）
             └─ train ────> 每盤抽 32 手 → 19 channel 盤面 → CNN + Transformer
 ```
 
-指令見 [commands.md](commands.md)。
+這份文件負責資料：原始資料、前處理、輸入特徵、切分與評分集、外部棋譜。指令見 [commands.md](commands.md)，模型怎麼用這些輸入見 [model_overview.md](model_overview.md)。
 
 ## 原始資料
 
@@ -63,6 +63,19 @@ train_*.csv（1.3 GB）
 | 13–14 | 自己的合法著手、劫的禁著點 |
 | 15–17 | 全 1、手數 `ply / 400`、是否執黑 |
 | 18 | 這一手實際下在哪 |
+
+序列模型的逐手特徵（`moveseq.exact_features`，[features.py](../src/gowho/moveseq/features.py)）：每盤完整重播一次（含提子）算好，存成快取檔（`train.feature_cache`，檔名加上版本，例如 `data/processed/moveseq_features_x30k_v1.npy`），訓練與評分時直接讀。第 1 版每手壓成一個 64 位元整數；最後一次上傳的序列成員都用第 1 版（`configs/moveseq.yaml` 的預設，`train.log` 印出 `exact move features v1`）。5×5 視窗的格子由左上角逐列編號，棋盤外的格子兩色都是 0。
+
+| 位元（第 1 版） | 內容 |
+|---|---|
+| 0–24 | 落子前，該點 5×5 視窗內自己的棋子 |
+| 25–49 | 落子前，同一視窗內對手的棋子 |
+| 50–52 | 這手提掉的子數（上限 7） |
+| 53–56 | 落子後本手所在棋串的氣數（上限 15） |
+| 57–59 | 本手所在棋串的子數（上限 7） |
+| 60–61 | 落子後被叫吃的相鄰對手棋串數（上限 3） |
+
+第 2 版每手兩個字：7×7 視窗，另加相鄰己方／對方棋串的最少氣數、相鄰棋子數與打劫旗標（各欄位見 `features.py` 開頭說明）。
 
 ## 切分
 
