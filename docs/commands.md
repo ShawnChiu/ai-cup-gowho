@@ -43,7 +43,7 @@ test    600 players ( 7.5%),   67391 games ( 6.7%), 600 candidates (50 heavy)
 
 指令前面都要加 `python -m gowho.cli`。評估時用 `--set eval.out_dir=<目錄>` 指定評分集。
 
-`eval.max_handicap: 1`（預設）把 HD ≥ 2 的讓子棋排除在評分集外：官方兩份考卷都沒有這類棋，而且它們的黑白標記是反的（見 [data.md](data.md#讓子棋hd--2要注意)）。
+`eval.max_handicap: 1`（預設）把 HD ≥ 2 的讓子棋排除在評分集外：官方兩份考卷都沒有這類棋，而且它們的黑白標記是反的（見 [data.md](data.md#讓子棋hd--2要注意)）。例外：**v2 big** 是 11-13 建的，早於這個設定（11-15，`9a560fe`），所以含讓子棋（val 181 題、test 150 題，各 2,000 題中至少含一盤 HD ≥ 2）；要和官方題型一致，得用現在的預設重建。
 排除後盤數不夠的候選人會從候選庫拿掉並印出 warning：v2 的 val 剩 588 位、test 剩 594 位，old 各剩 49 位。
 
 ```bash

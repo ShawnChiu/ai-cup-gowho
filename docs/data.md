@@ -37,7 +37,7 @@ train_*.csv（1.3 GB）
 - 讓子石沒有記錄在棋譜裡：這 36,421 盤沒有一盤第一手下在 `pd`。
 - `color` 是實際執色，但 SGF 的 B／W 標記相反。程式照「`color` 是 B → 取第 0、2、4… 手」找玩家的著手，在這類棋會取到對手的著手。
 - 這是統計推論，還沒向主辦方確認。
-- 評分集預設排除這類棋（`eval.max_handicap: 1`）；訓練用 `train.max_handicap=1` 排除。新切分的訓練集有 32,492 盤（3.7%）。
+- 評分集預設排除這類棋（`eval.max_handicap: 1`，v2 big 例外，見 [commands.md](commands.md)）；訓練用 `train.max_handicap=1` 排除。新切分的訓練集有 32,492 盤（3.7%）。
 
 ## 前處理決定
 
