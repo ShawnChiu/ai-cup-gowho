@@ -4,6 +4,8 @@
 
 研究基準（本地模擬集比較的對象）仍是 B135，見 [results.md](results.md)。各成員的實驗設計與本地數字記在研究 issue（#183、#184、#185、#188、#190、#198），這裡不重複。
 
+這份文件只寫「這次上傳怎麼做的」：用了哪些成員、參數值、權重與各成員的訓練設定、重現步驟、環境與外部資源。各段的原理（架構、公式、訓練目標）見 [model_overview.md](model_overview.md)，指令與設定鍵見 [commands.md](commands.md)。
+
 ## 上傳檔
 
 最後一次上傳是 Tier-3（2026-11-24 22 點左右）。它和前一次上傳的 Tier-2 只差對手社群項，其餘各步（含舊題）完全相同，所以 Tier-3 的重現是「先照 Tier-2 的步驟，再多跑一步」。
@@ -30,6 +32,40 @@
 超人版 KataGo 特徵（issue #188，[`scripts/katago_ai/`](../scripts/katago_ai)）本地沒有增益，沒有用在上傳檔。各家族的訓練指令見 [commands.md](commands.md#大合體成員scripts)。
 
 `build_grand_submission.py` 的參數名（`--plan-a`、`--plan-b`、`--plan-c`）沿用開發時的代號：`--plan-a` 是 HumanSL 特徵、`--plan-b` 是雙流重排器、`--plan-c` 是 MFA-Conformer。
+
+## 新題的流程與參數
+
+新題（`pub2_`、`priv2_`）由下列各段依序產生一個「題目 × 候選人」的分數矩陣，最後每題取前 5 名（程式 [build_grand_submission.py](../scripts/final_assembly/build_grand_submission.py) 的 `build_pool`、[build_tier3_submission.py](../scripts/final_assembly/build_tier3_submission.py)）。每段加進來的分數都先 z-score，再以目前矩陣的標準差為單位加權，所以權重是「占幾個標準差」。各段的原理見 model_overview.md 對應的小節。
+
+1. 序列混合：四個序列成員（B138、B80_enr、B90、B80all_enr）的分數等權平均（[序列模型](model_overview.md#序列模型)）。
+2. MFA-Conformer：`(1 - w_C)·z(序列混合) + w_C·z(MFA)`，再縮回序列混合的尺度。MFA 分數是全員 12 epoch 版與 v1 各自 z-score 後 0.8 : 0.2 混合（[MFA-Conformer](model_overview.md#mfa-conformer)）。
+3. 三個重排器在前 20 名打分：B78 與 B110 先各自 z-score 再平均，當成一項混入；B131 另外混入（[重排器](model_overview.md#重排器)）。
+4. 雙流重排器在前 30 名打分，25k 版與全員版平均後混入（[雙流重排器](model_overview.md#雙流重排器)）。
+5. 段位先驗與對手社群項（[段位先驗與對手社群項](model_overview.md#段位先驗與對手社群項)）。段位項用五個身分頭讀對手（`b63c, b80raw, b80all, b63call24, mfa_all12`，前兩個 6,807 類，後三個 8,007 類）；社群項的對戰圖見下面 [Tier-3 改了什麼](#tier-3-改了什麼)。
+6. KataGo HumanSL 分數：全域 LDA 與 4-view 兩項各自 z-score 後 0.6 : 0.4 混合（[KataGo HumanSL 反事實殘差](model_overview.md#katago-humansl-反事實殘差)）。
+7. PSDA 後端分數，成員是 B138、B80_enr、MFA-Conformer（[PSDA 後端](model_overview.md#psda-後端)）。
+8. 兩格 Sinkhorn 分配（[兩格 Sinkhorn 分配](model_overview.md#兩格-sinkhorn-分配)）。
+9. 前 5 名 logistic regression 重排，只調整前 5 名內的順序；特徵是 B138、B80_enr、MFA-Conformer（兩個版本各一塊）、HumanSL LDA 的逐盤 embedding 加執色（[前 5 名 LR 重排](model_overview.md#前-5-名-logistic-regression-重排)）。
+
+| 參數 | 意義 | 值 |
+|---|---|---|
+| 序列成員權重 | B138、B80_enr、B90、B80all_enr 的分數 | 等權平均 |
+| MFA 版本混合 | 全員 12 epoch 版：v1（各自 z-score） | 0.8 : 0.2 |
+| `w_C` | MFA 對序列混合的比重 | 0.65 |
+| `a`（B78＋B110） | 兩個重排器 z-score 平均後混入，前 20 名 | 0.25 |
+| `a`（B131） | 重排器 B131 混入，前 20 名 | 0.125 |
+| 雙流重排器版本混合 | 25k 版：全員版 | 0.5 : 0.5 |
+| `a_B` | 雙流重排器混入，前 30 名 | 0.04 |
+| 段位項權重 | 單位：標準差；每盤似然取 `α` 次方 | 0.5；`α = 0.5` |
+| 社群項權重 | 單位：標準差；認對手的信心門檻 0.5 | 0.2 |
+| HumanSL 兩項混合 | 全域 LDA：4-view | 0.6 : 0.4 |
+| `w_A` | HumanSL 分數；單位：標準差 | 0.14 |
+| PSDA 成員比重 | B138 : B80_enr : MFA | 1 : 1 : 2 |
+| `b_PSDA` | PSDA 分數混入 | 0.04 |
+| Sinkhorn 溫度 `t`、第二格代價 `λ`、迭代數 | `sinkhorn_bucket_two_slot` | 0.03、5.0、300 |
+| LR 正則化 `C`、混合權重 `w` | `top5_local_rerank` | 0.03、0.5 |
+
+**重排器的候選池。** 三個重排器打分用的「前 20 名」不是第 1 步的四成員序列混合，而是另一個只有兩個成員的混合：B138 的原始分數（不分池微調）與 B80 分池微調後的分數的平均，再縮放到 CNN 混合分數的標準差（CNN 權重為 0，只決定尺度；[ensemble.py](../src/gowho/ensemble.py) `combine`，`seq_weight=1.0`）。重排器本身沒有重訓：B78 與 B131 用 B63c 編碼器、B110 用 B80 編碼器；把 B63c 換成 B138 只改了候選池，三個重排器在新的前 20 名重新打分。
 
 ## 重現（從已存的中間產物）
 
@@ -110,7 +146,7 @@ python scripts/final_assembly/build_old_questions.py --base-csv <base-csv> --out
 ```
 
 - 研究時程式是 `combine(cnn, seq, seq_weight=1.0)`：CNN 的權重是 0，只拿 CNN 混合分數的標準差當尺度。這個尺度不影響第 1 名，只影響 Sinkhorn 的有效溫度。`build_old_questions.py` 直接用當時兩池的標準差（pub 0.08271114871883146、priv 0.08271693399235358），有那 7 個 CNN 成員的 embedding（`runs/b82_oldq/emb_off/`）時可以用 `--cnn-dir` 重算，結果相同。
-- 第 1 名假設一題對一人。Public 那一半由提交結果證實；Private 那一半沒有證據。不做這個假設、每題直接取最高分時，priv_ 只有 1／400 題的第 1 名不同（那題第 1、2 名的分數差 0.01 個標準差）。
+- 第 1 名假設一題對一人：成員檢查自己提交的檔案，發現舊題各題的第 1 名已經很接近一對一，因而推測舊題是一對一出題，之後改用 Hungarian 指派的檔案上傳。Public 那一半由提交結果證實；Private 那一半沒有證據。不做這個假設、每題直接取最高分時，priv_ 只有 1／400 題的第 1 名不同（那題第 1、2 名的分數差 0.01 個標準差）。
 - 重跑檢查（2026-11-25 桌機）：讀已存的分數重出，舊題 800 列和 Tier-3 上傳檔逐格相同，整檔 MD5 也相同（base 用 Tier-3 檔時）；`--cnn-dir` 重算尺度也相同；`prep_official1.py` 的輸出和原本的 `data/interim/official1/` 逐位元相同。從權重跑 `run_old_questions.sh`（GPU）：用已存的微調權重只推論時，兩個模型的分數和研究時逐位元相同（最大差 0），800 列全部相同；重新微調 B80 300 步時，分數最大差約 9e-4（相關 0.999998），第 1 名 800 題全部相同，有 7 列的第 2～5 名順序不同（前 5 名集合不同的有 2 題）。GPU 微調本身不是逐位元可重現，差異只在這個量級。
 
 ### Tier-3 改了什麼
@@ -200,6 +236,34 @@ python scripts/cross_modal_rerank/eval_f2_grand.py      # v2 big val 掃混合�
 | HumanSL 特徵 | 外部模型 `b18c384nbt-humanv0.ckpt`（KataGo v1.15.0 release，`probe_humansl.py` 會自動下載）；監督頭 `runs/a1_humansl/humansl_sup_tr.pt` | 頭 `2ecc9bdc94e7823e4d36d0b948c8e298` | `scripts/humansl/`，issue #183 |
 | 對手頭標籤（社群圖的邊，Tier-3 多用 `b_opp`） | `runs/b120_opplabel/heads.npz`（編碼器 `runs/moveseq_nextmove_arc12/final.pt`，MD5 `907f81f7…`） | `a7f18bc3800bb403659048ce25876386` | `scripts/opp_community/opp_labels_b120.py embed`，issue #143 |
 | 跨模態雙流重排器（沒用在上傳檔） | `runs/f2_cm_rerank/out_v1/final.pt` | `f5701d22681faf5be7718e1dbe735a35` | `scripts/cross_modal_rerank/`，issue #198 |
+
+### 各成員的訓練設定
+
+指令見 [commands.md](commands.md#重現目前最佳) 與[大合體成員](commands.md#大合體成員scripts)；這裡只記這次上傳用的權重是用什麼設定訓出來的。
+
+**序列模型**（[moveseq.yaml](../configs/moveseq.yaml)，6 層、寬 256、8 head、FFN 1024、dropout 0.1，一盤最多 320 手；ArcFace scale 32、margin 0.2；AdamW weight decay 0.01，batch 128，cosine，梯度裁剪 1.0，混合精度）。
+
+- 下一手預訓練：跑滿 4 小時停在第 7 epoch，held-out 下一手 top-1 0.4946（`runs/moveseq_nextmove_pre/train.log`）。以下三個身分成員都從它起訓，lr 2.5e-4，12 epoch。
+- B63c：訓練玩家加上 OGS 全部 29,983 位玩家（每個 epoch 從 3,858,745 盤 OGS 棋中重新抽 874,297 盤），seed 8。上傳檔把這一格換成 B138：同配方，改用官方全部 8,007 位玩家、訓練 24 epoch。
+- B80：只留互先與讓一子的棋（`max_handicap=1`），OGS 只加 6,807 位玩家，seed 12，身分頭重新初始化。上傳檔另加全員 8,007 人版的 B80（B80all）當第四個成員。
+- B90：B63c 的設定加上依難預測的手加權池化（`γ = 1`，老師 B84）。指令見 `runs/b90_wpool/run_b90.sh`。
+- 玩家數與盤數見各 `train.log` 開頭。
+
+**MFA-Conformer v1**（[run_plan_c.sh](../scripts/mfa_conformer/run_plan_c.sh)、`runs/c1_mfaconformer/plan_c.log`）：寬 320、8 層、8 個 head、FFN 1280、MFA 512 維、embedding 320 維，batch 128，seed 42，Colab TPU v5e-1。
+
+- 每個 epoch 抽 1,709,608 盤（官方 train 835,311 盤加 OGS 874,297 盤，OGS 從 29,983 人、3,858,745 盤 `HD ≤ 1` 的池子抽），13,356 步。
+- 預訓練 5 epoch（lr 5e-4、warmup 800），held-out 下一手 top-1 0.5134，每 epoch 約 35 分。
+- ArcFace 原定 12 epoch（lr 2.5e-4、warmup 1000、5.4 小時上限），第一次在第 1 個 epoch 結尾因程式錯誤（`ValueError: output array is read-only`）中止，重跑改為 7 epoch cosine，每 epoch 約 36 分；重跑的 log 沒有印出學習率，以 `run_plan_c.sh` 的設定為準。
+- ArcFace 類別包含 6,807 位訓練玩家與 29,983 位 OGS 玩家，共 36,790 類。第 7 個 epoch 的 holdout top-1 0.6245；單模型在 v2 big val／test 全部 2,000 題、每題直接依分數排名的平均得分（`jax_mfa.py` 內建評估，不是 40 組抽樣分數）0.7964／0.7942，分池微調 300 步後 0.8021／0.7994。
+
+**KataGo HumanSL**：候選池的 gallery 與題目每盤最多取 40 手，LDA 用的訓練玩家棋每人 12 盤、每盤最多 24 手（`colab_runner_plan_ab.py` 的 `--max-samples 40／24`、`--games-per-player 12`）。全域 LDA 在 8,007 位玩家上擬合（6,807 位訓練玩家每人 12 盤共 77,873 盤，加上 val、test 候選人的 gallery 各 6,000 盤；不含 pub2、priv2），WCCN 對角正則 0.15 倍平均特徵值、SNR 門檻 0.08，同色原型收縮 10、hub 懲罰 0.5；4-view 的對角正則 0.2。
+
+**雙流重排器**：
+
+- 25k 版（[colab_runner_b25k.py](../scripts/dual_rerank/colab_runner_b25k.py)、`runs/b160_dualrerank_25k/train.log`）：Colab GPU 上分兩段訓練。第 1 段設定 25,000 步、lr 3e-4、seed 160，150 分鐘上限到時停在第 9,842 步；第 2 段從第 1 段的權重續訓 15,000 步、lr 2e-4、seed 260、240 分鐘上限，合計 24,842 步。每個 episode 12 位玩家，題目側最多 256 手、gallery 側最多 768 手（打分時 1,024 手）；訓練玩家是 6,807 位訓練玩家加 29,983 位 OGS 玩家。
+- 全員版（`runs/b160_dualrerank_all8007/run_b_all_now.cmd`、`train.log`）：從 25k 版的權重續訓，桌機 RTX 3070 Ti，12,000 步、lr 1.5e-4、seed 160、115 分鐘上限，實際 80.8 分鐘跑完（2026-11-24）。訓練玩家是官方訓練資料的全部 8,007 人（模擬切分的 train、val、test 都納入），加上同樣的 29,983 位 OGS 玩家，鄰居表共 36,793 人；其他設定和 25k 版相同。因為用到了 v2 big val／test 玩家的棋，全員版不能在本地模擬集評分；混入比例沿用 25k 版在模擬集上的設定。第 12,000 步附近的訓練 episode top-1 約 0.78。
+
+**重排器 B78／B110／B131**：B78 的編碼器是 B63c；B110 的編碼器是 B80，其他同 B78；B131 是 B78 的設定，只留 `HD ≤ 1` 的棋，訓練時另加 OGS 全部玩家（每人最多 60 盤）。
 
 ## 尚未進 repo 的部分
 
