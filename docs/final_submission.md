@@ -69,7 +69,9 @@
 
 ## 重現（從已存的中間產物）
 
-需要的程式：這份 repo 的 `scripts/final_assembly/`、`scripts/dual_rerank/` 和 `src/gowho`。出檔程式會把 `runs/b160_dualrerank_all8007/src` 放在 `sys.path` 最前面，那份 `gowho` 和 dev 相同（2026-11-24 逐檔比對）；`runs/b160_dualrerank_all8007/` 裡的 `train_dual_rerank.py`、`model_dual_rerank.py` 和 `scripts/dual_rerank/` 的同名檔相同。
+一鍵重現：權重包 `gowho_final_checkpoints.zip` 與中間產物包 `gowho_final_intermediates.zip`（Release `final-artifacts`）解壓到專案根目錄後，跑 [`reproduce_final.sh`](../scripts/final_assembly/reproduce_final.sh)，它照下面的步驟（舊題改由 `build_old_questions.py` 從官方 `sample_submission_player_v2.csv` 開始）重出 Tier-2 與 Tier-3，最後比對 MD5。資料準備見 [README](../README.md#重現最終上傳檔)。2026-12-03 在全新 clone、只放官方資料與兩個壓縮包的環境跑過，Tier-2、Tier-3 的 MD5 都和上傳檔相同。
+
+下面是各步驟的細節。需要的程式：這份 repo 的 `scripts/final_assembly/`、`scripts/dual_rerank/` 和 `src/gowho`。出檔程式會把 `runs/b160_dualrerank_all8007/src` 放在 `sys.path` 最前面，那份 `gowho` 和 dev 相同（2026-11-24 逐檔比對）；`runs/b160_dualrerank_all8007/` 裡的 `train_dual_rerank.py`、`model_dual_rerank.py` 和 `scripts/dual_rerank/` 的同名檔相同。
 
 照 `runs/final_grand/run_tier2_final.cmd` 的四步：
 
@@ -267,7 +269,7 @@ python scripts/cross_modal_rerank/eval_f2_grand.py      # v2 big val 掃混合�
 
 ## 尚未進 repo 的部分
 
-- B138 出檔混合：`runs/b138_ep24/sub/` 的 `ens_final_{pool}.npz`、重排器 B78／B110／B131 在它前 20 名的分數（`rr*_{pool}.npz`）與逐盤 embedding，是研究腳本 `runs/b14b_all/submit14b.sh 2 2 runs/b138_ep24/sub` 產生的。這支腳本寫死兩個 worktree 的 `src`（PR #187 的 `feat/ensemble-final` 與 PR #177 的 `feat/moveseq-full-retrain`），還沒整理成 repo 裡的指令。
+- B138 出檔混合：`runs/b138_ep24/sub/` 的 `ens_final_{pool}.npz`、重排器 B78／B110／B131 在它前 20 名的分數（`rr*_{pool}.npz`）與逐盤 embedding，是研究腳本 `runs/b14b_all/submit14b.sh 2 2 runs/b138_ep24/sub` 產生的。這支腳本寫死兩個 worktree 的 `src`（PR #187 的 `feat/ensemble-final` 與 PR #177 的 `feat/moveseq-full-retrain`），還沒整理成 repo 裡的指令。這些產物已收在中間產物包 `gowho_final_intermediates.zip`，重出上傳檔不需要重跑這支腳本。
 - MFA-Conformer 訓練 log 沒有印套件版本。同期 Colab TPU 映像的版本見下方「環境」，那是 colab-cli 的歷史紀錄，不是訓練 log 本身；Optax 版本沒有任何紀錄。
 - `b18c384nbt-humanv0.ckpt` 桌機沒有存檔，沒有算雜湊；以 KataGo v1.15.0 release 頁面的檔案為準。
 - 跨模態雙流重排器訓練時 Colab 上的 torch 版本沒有記錄（log 只記了 L4、bf16 autocast，以及套件路徑 `/usr/local/lib/python3.13/dist-packages/torch`）。下方「環境」的 Colab GPU 版本是事後另開實例查的。

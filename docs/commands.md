@@ -392,7 +392,7 @@ python -m gowho.cli ensemble-submit --config configs/ensemble_b135.yaml
 python -m gowho.cli ensemble-submit --config configs/ensemble_final.yaml
 ```
 
-- 設定檔裡的重排器分數（`runs/b138_ep24/sub/rr*_<tag>.npz`）、逐盤 embedding、B126 混合，都是研究腳本 `runs/b14b_all/submit14b.sh 2 2 runs/b138_ep24/sub` 產生的。它照上面的 1、2 依序跑 moveseq-eval、ensemble-submit、rerank-score
+- 設定檔裡的重排器分數（`runs/b138_ep24/sub/rr*_<tag>.npz`）、逐盤 embedding、B126 混合，都是研究腳本 `runs/b14b_all/submit14b.sh 2 2 runs/b138_ep24/sub` 產生的（不在 repo；產物收在中間產物包 `gowho_final_intermediates.zip`）。它照上面的 1、2 依序跑 moveseq-eval、ensemble-submit、rerank-score
 - 全員重訓用的 `train.player_splits`、`train.resume_dir` 在 PR #177
 - 檢查（2026-11-24）：用已存的分數與 embedding 跑上面這行，1,600 列和提交檔逐列相同，MD5 也相同（`28b2a396…`）。`wide_head` 的 weight 設 0 時，會重現不含 B137 的版本
 
