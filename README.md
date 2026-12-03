@@ -114,7 +114,7 @@ python -m gowho.cli make-eval --config configs/local_eval.yaml \
 | 壓縮包 | 大小 | 內容 |
 |---|---|---|
 | `gowho_final_checkpoints.zip` | 1.08 GB | 最後一次上傳用到的模型權重（23 個檔） |
-| `gowho_final_intermediates.zip` | 0.51 GB | 出檔用的分數矩陣與逐盤 embedding（不含任何棋譜） |
+| `gowho_final_intermediates.zip` | 0.51 GB | 出檔用的分數矩陣與逐盤 embedding、最後上傳的 CSV 本身（`runs/submissions/`）、報告圖表的產生程式（`report_figures/`）；不含任何棋譜 |
 
 兩包的目錄結構都和 `runs/` 相同，解壓到專案根目錄（各附 `README.md` 與 `MD5SUMS.txt`）：
 
@@ -209,6 +209,7 @@ scripts/
   grand_eval/        v2 big 上的大合體評測台與研究腳本共用模組
   katago_ai/         超人版 KataGo 特徵（issue #188，沒採用）
   cross_modal_rerank/ 跨模態雙流重排器（issue #198，沒採用）
+  ogs_ablation/      外部資料（OGS）消融：有／無 OGS 全部重訓的比較（issue #204，研究腳本原樣保留）
   check_submission.py  上傳前格式檢查
   check_official.py    官方考卷統計與重複檢查
   score_lab.py         打分實驗台（用快取的向量試打分規則）
@@ -221,7 +222,7 @@ tests/
 - OGS 公開棋譜：[za3k.com/ogs](https://za3k.com/ogs/) 的 2025 年版 `sgfs-by-date.tar.gz`，經 OGS 許可轉發，依官方 Q&A Q3 用於研究並註明出處，不再散布。
 - KataGo HumanSL 預訓練模型 `b18c384nbt-humanv0.ckpt`：[KataGo v1.15.0 release](https://github.com/lightvector/KataGo/releases/tag/v1.15.0)，全程凍結權重，只抽特徵；`scripts/humansl/probe_humansl.py` 會自動下載。
 
-其餘模型都由本隊從頭訓練。
+其餘模型都由本隊從頭訓練。OGS 對分數的貢獻（有／無 OGS 全部重訓，test 模擬集 p=0.08 差 +0.0320）見 issue #204 與 [`scripts/ogs_ablation/`](scripts/ogs_ablation/README.md)。
 
 ## 參與開發
 
