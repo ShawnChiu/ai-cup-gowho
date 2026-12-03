@@ -259,7 +259,7 @@ python scripts/check_submission.py runs/submissions/<檔名>.csv --ref <上次�
 上傳檔的舊題 800 列只用 B63c 與 B80_enr 兩個序列模型，Hungarian 取第 1 名、Sinkhorn 排第 2～5 名（做法見 [model_overview.md](model_overview.md#推論)，重跑檢查見 [final_submission.md](final_submission.md#舊題pub_priv_)）。
 
 ```bash
-python scripts/final_assembly/prep_official1.py      # 官方舊題 → data/interim/official1/{pub,priv}
+python scripts/final_assembly/prep_official.py       # 官方考卷 → data/interim/official1/{pub,priv}、official2/{pub2,priv2}
 # GPU 約 30 分：B63c 推論、B80 在兩池各微調 300 步再推論，最後出檔；runs/b82_b80_off<pool>_s300 已存在就只推論
 bash scripts/final_assembly/run_old_questions.sh runs/oldq <base-csv> <輸出 csv> [對照 csv]
 # CPU：讀已存的分數（預設 runs/b82_oldq/{b63c,b80_enr}_<pool>.npz）只重出最後一步
@@ -323,7 +323,7 @@ python scripts/cross_modal_rerank/eval_f2_grand.py       # v2 big val 驗證
 
 最後一次上傳的檔案（Tier-3：Tier-2 大合體換掉對手社群項）另見 [final_submission.md](final_submission.md#重現從已存的中間產物)；下面是研究基準 B135。
 
-[results.md](results.md#目前最佳2026-11-23) 的組合。官方考卷放在 `data/interim/official2/{pub2,priv2}/`（格式同評分集）。下面的 `<tag>` 是 `pub2`、`priv2`。
+[results.md](results.md#目前最佳2026-11-23) 的組合。官方考卷放在 `data/interim/official2/{pub2,priv2}/`（格式同評分集，由 `scripts/final_assembly/prep_official.py` 產生）。下面的 `<tag>` 是 `pub2`、`priv2`。
 
 ```bash
 X30K="--set seed=8 --set train.extra_store=data/processed/ogs --set train.extra_players=all --set train.extra_games_per_epoch=874297 --set train.feature_cache=data/processed/moveseq_features_x30k.npy"
