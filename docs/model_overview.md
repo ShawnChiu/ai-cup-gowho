@@ -5,7 +5,7 @@
 
 這份文件負責**方法**：各模型的架構、訓練目標、打分公式與融合各段的原理。不負責：最後一次上傳用了哪些成員、參數值、權重與重現步驟（[final_submission.md](final_submission.md)）、指令與設定鍵（[commands.md](commands.md)）、資料與評分集（[data.md](data.md)）、數字（[results.md](results.md) 與研究 issue）。
 
-有兩種模型：盤面 CNN（設定 [handicap.yaml](../configs/handicap.yaml)，目前用的是新切分的 `handicap_split2`）和[序列模型](#序列模型)。最佳組合怎麼融合見 [results.md](results.md)。
+**最後一次上傳只用到序列模型與其後的各段**，依九段流程的順序是：[序列模型](#序列模型)、[MFA-Conformer](#mfa-conformer)、[重排器](#重排器)、[雙流重排器](#雙流重排器)、[段位先驗與對手社群項](#段位先驗與對手社群項)、[KataGo HumanSL 反事實殘差](#katago-humansl-反事實殘差)、[PSDA 後端](#psda-後端)、[兩格 Sinkhorn 分配](#兩格-sinkhorn-分配)、[前 5 名 LR 重排](#前-5-名-logistic-regression-重排)；同色原型、hubness 與 Hungarian 指派見[推論](#推論)。下面的「架構」「訓練」兩節是早期的盤面 CNN（設定 [handicap.yaml](../configs/handicap.yaml)），最後一次上傳沒有用到它的分數，只在舊題與重排器候選池拿它混合分數的標準差當尺度（見 [final_submission.md](final_submission.md)）。
 
 ## 架構
 
