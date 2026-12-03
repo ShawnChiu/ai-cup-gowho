@@ -1,0 +1,27 @@
+{
+  "_說明": "B171 無 OGS 流程：eval165 讀檔的對照表（pathmap.py map）。來源 eval165_paths_{val,test}.tsv（11-25 trace）。keep＝eval165 開頭 Gal4V 重算 pub2 的結構檢查檔，不進 val／test 分數。a1_humansl allow：train_humansl_head.py 的 tr 版只用官方 store 的 train 玩家（:317-320），HumanSL 網路是 KataGo 外部模型，沒有 OGS。b140_offloo/desk/meta.parquet keep：＝data/processed/train/meta.parquet 的複本（11-25 逐欄比對相同，100 萬列、8,007 人），build_sbase 建對手圖用。",
+  "prefix": {
+    "D:/Project/ai-cup-gowho/runs/b135_bundle/": "D:/Project/ai-cup-gowho/runs/b171/pipe/b135_bundle/",
+    "D:/Project/ai-cup-gowho/runs/b94_seqonly/": "D:/Project/ai-cup-gowho/runs/b171/pipe/b94_seqonly/",
+    "D:/Project/ai-cup-gowho/runs/b90_judge/": "D:/Project/ai-cup-gowho/runs/b171/pipe/b90_judge/",
+    "D:/Project/ai-cup-gowho/runs/b112_b63cenr/": "D:/Project/ai-cup-gowho/runs/b171/pipe/b112_b63cenr/",
+    "D:/Project/ai-cup-gowho/runs/b110_rerank2/": "D:/Project/ai-cup-gowho/runs/b171/pipe/b110_rerank2/",
+    "D:/Project/ai-cup-gowho/runs/b131_ogsrr/": "D:/Project/ai-cup-gowho/runs/b171/pipe/b131_ogsrr/",
+    "D:/Project/ai-cup-gowho/runs/b71_pool/emb/": "D:/Project/ai-cup-gowho/runs/b171/pipe/b71_pool/emb/",
+    "D:/Project/ai-cup-gowho/runs/b120_opplabel/": "D:/Project/ai-cup-gowho/runs/b171/pipe/b120_opplabel/",
+    "D:/Project/ai-cup-gowho/runs/b126_opprank/": "D:/Project/ai-cup-gowho/runs/b171/pipe/b126_opprank/",
+    "D:/Project/ai-cup-gowho/runs/b160_dualrerank_25k/": "D:/Project/ai-cup-gowho/runs/b171/pipe/b160_dualrerank_25k/",
+    "D:/Project/ai-cup-gowho/runs/moveseq_nextmove_arc12/final.pt": "D:/Project/ai-cup-gowho/runs/b171/b63c/final.pt",
+    "D:/Project/ai-cup-gowho/runs/moveseq_nextmove_hd1/final.pt": "D:/Project/ai-cup-gowho/runs/b171/b80/final.pt",
+    "D:/Project/ai-cup-gowho/runs/c1_mfaconformer/out_v1/": "D:/Project/ai-cup-gowho/runs/b171/mfa_v1/"
+  },
+  "keep": [
+    "D:/Project/ai-cup-gowho/runs/b71_pool/emb/eval_b63c_pub2.npz",
+    "D:/Project/ai-cup-gowho/runs/b140_offloo/desk/meta.parquet"
+  ],
+  "allow": [
+    "D:/Project/ai-cup-gowho/runs/a1_humansl/",
+    "D:/Project/ai-cup-gowho/runs/final_grand",
+    "D:/Project/ai-cup-gowho/runs/b171"
+  ]
+}
