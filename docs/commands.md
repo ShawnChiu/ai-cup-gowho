@@ -350,8 +350,8 @@ python -m gowho.cli rerank-score --config configs/rerank.yaml --set run.name=rer
 python -m gowho.cli moveseq-train --config configs/moveseq.yaml $X30K --set run.name=b112_b63c_<tag>_s300     --set train.init_checkpoint=runs/moveseq_nextmove_arc12/final.pt --set train.enroll=data/interim/official2/<tag>/candidates.csv     --set train.steps=300 --set train.learning_rate=0.0001 --set train.warmup_steps=200 --set train.lr_schedule=none     --set train.eval_every_epochs=0 --set train.checkpoint=runs/b112_b63c_<tag>_s300/final.pt
 python -m gowho.cli moveseq-eval --config configs/moveseq.yaml --set run.name=b112_b63c_<tag>_s300 --set train.checkpoint=runs/b112_b63c_<tag>_s300/final.pt     --set eval.out_dir=data/interim/official2 --set eval.run_on=<tag> --set eval.scores_path=runs/b112_b63cenr/scores_<tag>.npz
 
-# 5. B113：序列成員 B90（B63c 設定，池化用凍結下一手老師加權）。train.pool_weight_teacher 還不在 dev（PR #164），
-#    老師 runs/b84_head/nexthead/final.pt 是 train.freeze_encoder、train.init_next_head 訓的下一手頭（兩者都在 PR #164）
+# 5. B113：序列成員 B90（B63c 設定，池化用凍結下一手老師加權）。
+#    老師 runs/b84_head/nexthead/final.pt 是 train.freeze_encoder 訓的下一手頭（指令見上方「序列模型」B84）
 python -m gowho.cli moveseq-train --config configs/moveseq.yaml $X30K --set run.name=moveseq_b90_wpool --set train.learning_rate=0.00025     --set train.init_checkpoint=runs/moveseq_nextmove_pre/final.pt --set train.checkpoint=runs/moveseq_b90_wpool/final.pt     --set train.pool_weight_teacher=runs/b84_head/nexthead/final.pt --set train.pool_gamma=1.0
 python -m gowho.cli moveseq-eval --config configs/moveseq.yaml --set run.name=moveseq_b90_wpool --set train.checkpoint=runs/moveseq_b90_wpool/final.pt     --set eval.out_dir=data/interim/official2 --set eval.run_on=<tag> --set eval.scores_path=runs/moveseq_b90_wpool/scores_<tag>.npz
 
@@ -376,7 +376,6 @@ python -m gowho.cli ensemble-submit --config configs/ensemble_b135.yaml
 - 第一輪測試題（pub_、priv_）不在 `ensemble.submit.sets`，從 `ensemble.submit.base` 帶入；那 800 列用 `scripts/final_assembly/build_old_questions.py` 產生（見下方「第一輪測試題」）
 - 三個重排器都在 B126 的混合分數（B63c＋B80_enr，第 3 步用 `ensemble_b104.yaml` 存的 `ens_<tag>.npz`）前 20 名打分，不是 B135 的三成員混合；研究時就這樣做，重打會改變結果
 - 第 7 步的 `rank-prior` 讀 B120 存的頭輸出，選到的 835,384 盤、配對核與頭權重和研究時的結果逐位元相同；社群項的對戰圖也讀同一個 `heads.npz`
-- B90（第 5 步）的 `train.pool_weight_teacher` 與老師用的 `train.freeze_encoder`／`train.init_next_head` 還不在 dev（PR #164，分支 `feat/moveseq-pool-teacher-dev`），合併前要從那個分支跑
 - 檢查（2026-11-23）：用已存的序列分數、重排器分數、逐盤與對手 embedding 跑第 8 步，1,600 列和 results.md 列的提交檔逐列相同（MD5 也相同）；`ensemble_b126.yaml` 用同一份程式也逐列重現 B126 檔（對手 embedding 指到 `runs/b71_pool/emb/eval_b63c_<tag>.npz`）
 - B126（`configs/ensemble_b126.yaml`）只要第 1–3 步與第 7 步的配對核、B63c 對手 embedding
 
@@ -393,7 +392,7 @@ python -m gowho.cli ensemble-submit --config configs/ensemble_final.yaml
 ```
 
 - 設定檔裡的重排器分數（`runs/b138_ep24/sub/rr*_<tag>.npz`）、逐盤 embedding、B126 混合，都是研究腳本 `runs/b14b_all/submit14b.sh 2 2 runs/b138_ep24/sub` 產生的（不在 repo；產物收在中間產物包 `gowho_final_intermediates.zip`）。它照上面的 1、2 依序跑 moveseq-eval、ensemble-submit、rerank-score
-- 全員重訓用的 `train.player_splits`、`train.resume_dir` 在 PR #177
+- 全員重訓用 `train.player_splits=[train,val,test]`（設定鍵見上方「序列模型」）
 - 檢查（2026-11-24）：用已存的分數與 embedding 跑上面這行，1,600 列和提交檔逐列相同，MD5 也相同（`28b2a396…`）。`wide_head` 的 weight 設 0 時，會重現不含 B137 的版本
 
 ## 打分實驗台（CPU 可跑）
