@@ -135,7 +135,7 @@ $PY scripts/check_submission.py runs/submissions/20261124_grand_tier3_f1ppr2.csv
 
 ```bash
 # 官方舊題整理成評分集目錄格式（answers.csv 只是佔位，不拿來評分）
-python scripts/final_assembly/prep_official1.py
+python scripts/final_assembly/prep_official.py
 
 # 從權重重跑（GPU 約 30 分）：B63c 推論、B80 在兩池各微調 300 步再推論，最後出檔
 bash scripts/final_assembly/run_old_questions.sh runs/oldq <base-csv> <輸出 csv> [對照 csv]
@@ -147,7 +147,7 @@ python scripts/final_assembly/build_old_questions.py --base-csv <base-csv> --out
 
 - 研究時程式是 `combine(cnn, seq, seq_weight=1.0)`：CNN 的權重是 0，只拿 CNN 混合分數的標準差當尺度。這個尺度不影響第 1 名，只影響 Sinkhorn 的有效溫度。`build_old_questions.py` 直接用當時兩池的標準差（pub 0.08271114871883146、priv 0.08271693399235358），有那 7 個 CNN 成員的 embedding（`runs/b82_oldq/emb_off/`）時可以用 `--cnn-dir` 重算，結果相同。
 - 第 1 名假設一題對一人：成員檢查自己提交的檔案，發現舊題各題的第 1 名已經很接近一對一，因而推測舊題是一對一出題，之後改用 Hungarian 指派的檔案上傳。Public 那一半由提交結果證實；Private 那一半沒有證據。不做這個假設、每題直接取最高分時，priv_ 只有 1／400 題的第 1 名不同（那題第 1、2 名的分數差 0.01 個標準差）。
-- 重跑檢查（2026-11-25 桌機）：讀已存的分數重出，舊題 800 列和 Tier-3 上傳檔逐格相同，整檔 MD5 也相同（base 用 Tier-3 檔時）；`--cnn-dir` 重算尺度也相同；`prep_official1.py` 的輸出和原本的 `data/interim/official1/` 逐位元相同。從權重跑 `run_old_questions.sh`（GPU）：用已存的微調權重只推論時，兩個模型的分數和研究時逐位元相同（最大差 0），800 列全部相同；重新微調 B80 300 步時，分數最大差約 9e-4（相關 0.999998），第 1 名 800 題全部相同，有 7 列的第 2～5 名順序不同（前 5 名集合不同的有 2 題）。GPU 微調本身不是逐位元可重現，差異只在這個量級。
+- 重跑檢查（2026-11-25 桌機）：讀已存的分數重出，舊題 800 列和 Tier-3 上傳檔逐格相同，整檔 MD5 也相同（base 用 Tier-3 檔時）；`--cnn-dir` 重算尺度也相同；`prep_official.py`（當時名為 `prep_official1.py`）的輸出和原本的 `data/interim/official1/` 逐位元相同。從權重跑 `run_old_questions.sh`（GPU）：用已存的微調權重只推論時，兩個模型的分數和研究時逐位元相同（最大差 0），800 列全部相同；重新微調 B80 300 步時，分數最大差約 9e-4（相關 0.999998），第 1 名 800 題全部相同，有 7 列的第 2～5 名順序不同（前 5 名集合不同的有 2 題）。GPU 微調本身不是逐位元可重現，差異只在這個量級。
 
 ### Tier-3 改了什麼
 

@@ -14,7 +14,7 @@ EO="--set eval.out_dir=data/interim/official1"
 HD1="--set seed=12 --set train.max_handicap=1 --set train.extra_store=data/processed/ogs --set train.extra_players=6807 --set train.extra_seed=8 --set train.feature_cache=data/processed/moveseq_features_hd1.npy"
 
 mkdir -p "$OUT"
-[ -f data/interim/official1/priv/answers.csv ] || $PY scripts/final_assembly/prep_official1.py
+[ -f data/interim/official1/priv/answers.csv ] || $PY scripts/final_assembly/prep_official.py
 for s in pub priv; do
   echo "== B63c $s $(date)"
   [ -f "$OUT/b63c_$s.npz" ] || $PY -m gowho.cli moveseq-eval --config configs/moveseq.yaml --set run.name=moveseq_nextmove_arc12 \
