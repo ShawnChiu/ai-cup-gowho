@@ -1,0 +1,13 @@
+inherits: baseline_cnn.yaml
+
+# Colour/phase ablation, second round: the three runs share this model and
+# differ only in which plies of which colour they train on (see
+# docs/commands.md). Set run.name per run, or they overwrite each other.
+model:
+  board_projection: landing_point
+
+features:
+  situation: captures
+
+run:
+  name: color_v2

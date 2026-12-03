@@ -6,17 +6,20 @@ of submissions a day and no diagnostics.
 The mock files use the *exact* column layout of the official candidate pool and
 test questions, so the same inference code runs against both.
 
-Games per player are heavily skewed -- the median training player has 25 black
-games but 1,281 of them have 120 or more -- so the mock can use the real
-gallery size of 100 and still find its 400 candidates. Candidates are therefore
-drawn from players with at least ``gallery_size + max(query_sizes)`` black games,
-which also matches how the organisers must have built the real pool.
+Which players may be candidates is decided by :mod:`gowho.splits`; every one
+must hold at least ``gallery_size + max(query_sizes)`` games of the colours the
+mock uses, which this module checks rather than assumes. The second official
+set (10-game mixed-colour galleries, 1--5 game questions) needs only 15 games,
+so most players qualify; the first (100-game black galleries, up to 20-game
+questions) needs 120 black games, which only the split's heavy tier has.
 
-The cost is real and worth knowing: because eligibility selects for prolific
-players, the 800 val+test candidates hold 35.6% of all games even though they are
-10% of the players. That is still the right trade -- validating a
-re-identification model on games whose player it trained on measures nothing --
-but it is why the 8:1:1 player split comes out as 57:21:21 by game.
+``max_handicap`` keeps games with ``HD[n] > max_handicap`` out of the mock.
+The official sets hold only ``HD[0]`` and ``HD[1]``, and an ``HD[2+]`` record
+is unusable as it stands: its setup stones are missing and its B/W labels are
+swapped, so the player's own moves are read off the wrong parity. The split was
+drawn counting those games, so a candidate can fall short once they are gone;
+such candidates are dropped from the pool (and logged) instead of failing the
+build, which keeps every remaining candidate inside the held-out split.
 """
 
 from __future__ import annotations
@@ -67,6 +70,7 @@ def build_local_eval(
     black_only: bool = True,
     unique_answers: bool = False,
     seed: int = 0,
+    max_handicap: int | None = None,
 ) -> LocalEvalSet:
     """Generate a mock candidate pool, question set and answer key.
 
@@ -79,20 +83,43 @@ def build_local_eval(
     out_dir.mkdir(parents=True, exist_ok=True)
 
     meta = store.meta
+    has_hd = "hd" in meta.columns
+
+    def sgf_of(row) -> str:
+        # Stores packed before HD was kept, and records without the tag (-1),
+        # produce the old tag-less SGF, so their mock sets stay byte-identical.
+        hd = int(meta.at[row, "hd"]) if has_hd else -1
+        return moves_to_sgf(store.moves(row), handicap=None if hd < 0 else hd)
+
     pool = meta[meta["color"] == "B"] if black_only else meta
     pool = pool[pool["player_idx"].isin(candidate_players)]
+    chosen = np.asarray(candidate_players)
+    if max_handicap is not None:
+        if not has_hd:
+            raise ValueError("eval.max_handicap needs the store's hd column; rebuild the store")
+        pool = pool[pool["hd"] <= max_handicap]
 
     max_query = max(query_sizes)
     needed = gallery_size + max_query
-    counts = pool.groupby("player_idx").size()
+    counts = pool.groupby("player_idx").size().reindex(chosen, fill_value=0)
     short = counts[counts < needed]
-    if len(short):
+    if len(short) and max_handicap is not None:
+        log.warning(
+            "[%s] dropped %d of %d candidates left with fewer than %d games once HD > %d is out",
+            split,
+            len(short),
+            len(chosen),
+            needed,
+            max_handicap,
+        )
+        chosen = chosen[~np.isin(chosen, short.index.to_numpy())]
+        pool = pool[pool["player_idx"].isin(chosen)]
+    elif len(short):
         raise ValueError(
             f"{len(short)} candidate(s) have fewer than {needed} games "
             f"(fewest: {int(short.min())}); rebuild splits with a lower gallery_size"
         )
 
-    chosen = np.asarray(candidate_players)
     by_player = {int(p): idx.to_numpy() for p, idx in pool.groupby("player_idx").groups.items()}
 
     gallery_rows: list[dict] = []
@@ -108,7 +135,7 @@ def build_local_eval(
                 {
                     "game_id": meta.at[row, "game_id"],
                     "player_id": meta.at[row, "player_id"],
-                    "sgf_content": moves_to_sgf(store.moves(row)),
+                    "sgf_content": sgf_of(row),
                     "color": meta.at[row, "color"],
                 }
             )
@@ -141,7 +168,7 @@ def build_local_eval(
             for slot in range(1, MAX_QUERY_GAMES + 1):
                 if slot <= size:
                     game_row = picked[slot - 1]
-                    row[f"sgf_{slot}"] = moves_to_sgf(store.moves(game_row))
+                    row[f"sgf_{slot}"] = sgf_of(game_row)
                     row[f"color_{slot}"] = meta.at[game_row, "color"]
                 else:
                     row[f"sgf_{slot}"] = ""
@@ -176,11 +203,20 @@ def build_local_eval(
     return paths
 
 
-def load_questions(path: Path) -> tuple[pd.DataFrame, list[list[str]]]:
-    """Read a question file (mock or official) into ``(meta, per_question_sgfs)``."""
+def load_questions(path: Path) -> tuple[pd.DataFrame, list[list[str]], list[list[str]]]:
+    """Read a question file (mock or official) into ``(meta, sgfs, colors)``.
+
+    The colours are per game and parallel to the SGFs. Both the mock and the
+    official set are black-only today, but the column exists and an encoder
+    that reads it cannot be wrong-footed if that ever changes.
+
+    ``color_i`` is optional and defaults to black: the official file layout is
+    still unconfirmed, and a question file without it used to work.
+    """
     df = pd.read_csv(path).fillna("")
-    sgfs = []
+    sgfs, colors = [], []
     for _, row in df.iterrows():
         n = int(row["num_games"])
         sgfs.append([row[f"sgf_{i}"] for i in range(1, n + 1)])
-    return df[["question_id", "num_games"]], sgfs
+        colors.append([row.get(f"color_{i}") or "B" for i in range(1, n + 1)])
+    return df[["question_id", "num_games"]], sgfs, colors

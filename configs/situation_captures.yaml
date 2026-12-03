@@ -1,0 +1,11 @@
+inherits: baseline_cnn.yaml
+
+# Input ablation: my and their capture counts (/ 50) as two constant planes
+# after the base layout. captures_influence adds distance-based territory
+# planes on top.
+features:
+  situation: captures
+
+# Own output folder, so the run cannot overwrite the baseline's checkpoints.
+run:
+  name: situation_captures

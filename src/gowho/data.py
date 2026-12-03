@@ -5,13 +5,20 @@ packed once into a memmap-backed store:
 
 * ``moves.u16``    -- every game's moves concatenated, ``uint16`` point indices
 * ``offsets.i64``  -- ``int64``, length ``n_games + 1``
-* ``meta.parquet`` -- ``player_id, game_id, rank, color, n_moves, player_idx, rank_idx``
+* ``meta.parquet`` -- ``player_id, game_id, rank, color, hd, n_moves, player_idx, rank_idx``
+
+``hd`` is the record's ``HD[n]`` tag as ``int8``, ``-1`` when the record has
+none (the first data release). Stores packed before it was added lack the
+column; code that only needs it optionally should check for it.
 
 Colours are not stored: the records were verified to alternate strictly from
 black with no passes, so ply ``t`` belongs to black iff ``t`` is even.
 
 The whole store is ~455 MB, small enough to rsync to the training box instead of
 copying the raw CSVs to both machines.
+
+A :class:`GameStore` is a read-only view and pickles as its root path alone, so
+every DataLoader worker opens its own memmap instead of being handed a copy.
 """
 
 from __future__ import annotations
@@ -22,7 +29,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from .sgf import parse_moves
+from .sgf import parse_handicap, parse_moves
 from .utils.logging import get_logger
 
 #: Competition ranks, weakest to strongest.
@@ -55,6 +62,17 @@ class GameStore:
             raise ValueError(f"offsets end at {offsets[-1]} but moves hold {moves.size}")
         return cls(root=root, meta=meta, offsets=offsets, _moves=moves)
 
+    def __reduce__(self):
+        """Pickle as a recipe to re-open, not as 500 MB of bytes.
+
+        Windows spawns DataLoader workers, so the dataset travels to them
+        through a pipe: the default pickle ships the 444 MB memmap (numpy
+        serialises the data, not the mapping) plus the 73 MB meta frame to
+        every worker, and several concurrent writes that size fail the pipe
+        with EINVAL. Re-opening the store in the worker costs 0.14 s.
+        """
+        return (GameStore.open, (self.root,))
+
     def __len__(self) -> int:
         return len(self.meta)
 
@@ -70,6 +88,12 @@ class GameStore:
         """``player_idx`` -> row indices, for player-wise splitting and sampling."""
         grouped = self.meta.groupby("player_idx", sort=True).indices
         return {int(k): np.asarray(v, dtype=np.int64) for k, v in grouped.items()}
+
+
+def _hd_code(sgf: str) -> int:
+    """``HD[n]`` as stored in meta: ``n``, or ``-1`` when the record has no tag."""
+    hd = parse_handicap(sgf)
+    return -1 if hd is None else hd
 
 
 def build_store(
@@ -110,9 +134,11 @@ def build_store(
                 moves_fh.write(np.concatenate(parsed).astype(np.uint16).tobytes())
                 lengths.append(np.fromiter((len(m) for m in parsed), dtype=np.int64))
 
-                meta_frames.append(
-                    chunk[["player_id", "game_id", "rank", "color"]].reset_index(drop=True)
+                frame = chunk[["player_id", "game_id", "rank", "color"]].reset_index(drop=True)
+                frame["hd"] = np.fromiter(
+                    (_hd_code(s) for s in chunk["sgf_content"]), dtype=np.int8, count=len(chunk)
                 )
+                meta_frames.append(frame)
                 kept += len(chunk)
                 total_games += len(chunk)
 

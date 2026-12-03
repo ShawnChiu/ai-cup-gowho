@@ -1,0 +1,47 @@
+# 目前最佳（B126，2026-11-22，issue #154）的新題 pub2／priv2 出檔：B104 再加對手錨定段位先驗。
+#   序列 mean(B63c, B80_enr)（seq_weight 1.0，CNN 組只用來定分數尺度）
+#   → B78 重排器（rerank_b63c）前 20 名 a=0.25
+#   → 對手錨定段位先驗（rank-prior 的配對核＋B63c 頭，w=0.5、α=0.5）
+#   → 兩格 Sinkhorn t=0.03 λ=5
+#   → 前 5 名 LR 重排（B101 A：B63c＋B80_enr 逐盤 embedding、C=0.03、a=0.5）。
+# 流程與指令見 docs/commands.md「重現目前最佳」。舊題 pub_／priv_ 列由 submit.base 帶入（B82 流程，見 docs/results.md）。
+ensemble:
+  backend: {shrinkage: 10.0, hubness: 0.5, hubness_k: 30}
+  cnn_groups:
+    - weight: 0.5
+      files:
+        - runs/seq_proto/emb/emb_{set}.npz
+        - runs/seq_proto/emb/emb_ep16_{set}.npz
+        - runs/seq_proto/emb/emb_ep13_{set}.npz
+    - weight: 0.5
+      in_eval: false
+      files:
+        - runs/seq_proto/emb/emb_old_hd18_{set}.npz
+        - runs/seq_proto/emb/emb_old_color2_{set}.npz
+        - runs/seq_proto/emb/emb_old_lp_{set}.npz
+        - runs/seq_proto/emb/emb_old_sqrt_{set}.npz
+  seq_files:
+    - runs/moveseq_nextmove_arc12/scores_{set}.npz      # B63c
+    - runs/b80_hd1_{set}_s300/scores_{set}.npz          # B80_enr（每個池各自 300 步分池微調）
+  seq_weight: 1.0
+  save_scores: runs/b104_pipeline/ens_{set}.npz         # 重排前的混合分數，給 rerank-score 當 eval.base_scores
+  rerank:
+    file: runs/b104_pipeline/rerank_{set}.npz           # rerank-score（rerank_b63c）在 ens_{set} 前 20 名的分數
+    weight: 0.25
+  rank_prior:
+    model: runs/b126_opprank/rank_prior.npz             # rank-prior --config configs/rank_prior.yaml 產生
+    embeddings: runs/b126_pipeline/opp_b63c_{set}.npz   # B63c 的 moveseq-eval 加 eval.opponent_embeddings=true
+    weight: 0.5                                         # w，以分數矩陣的標準差為單位
+    alpha: 0.5                                          # 各盤段位似然相乘前的次方
+  sinkhorn_temperature: 0.03
+  sinkhorn_second_slot: 5.0
+  local_rerank:
+    weight: 0.5
+    c: 0.03
+    embeddings:                                         # moveseq-eval --set eval.embeddings_path=… 產生
+      - runs/b104_pipeline/games_b63c_{set}.npz
+      - runs/b104_pipeline/games_b80enr_{set}.npz
+  submit:
+    sets: [pub2, priv2]
+    base: runs/submissions/20261122_v2_seqonly_rerankB78025_twoslot003l5_postLR05_oldB82w10.csv
+    out: runs/submissions/ensemble_b126.csv

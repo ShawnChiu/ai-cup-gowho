@@ -1,309 +1,228 @@
 # gowho — AI CUP 2026 圍棋競賽一：從圍棋棋譜集辨識玩家
 
-給定一組查詢棋譜（5/10/15/20 盤），從 400 位候選玩家中辨識出正解，輸出 Top-5。
-競賽期間 2026/09/08 – **11/03**，平台 AIdea。
+TEAM_10957。給定某位玩家的幾盤棋，從候選玩家中找出他是誰，輸出 Top-5。規則與時程見 [competition.md](docs/competition.md)。
 
----
+| | 原測試集 | 新增測試集 |
+|---|---|---|
+| 候選人 | 400 人，每人 100 盤 | 600 人，每人 10 盤 |
+| 每題 | 5／10／15／20 盤 | 1／2／3／5 盤 |
+| 執色 | 只有黑棋 | 黑白混合 |
 
-## 目前狀態
+最後一次上傳：Private Leaderboard **0.9180284（第 6 名）**。檔案 `20261124_grand_tier3_f1ppr2.csv`，MD5 `38a55f9311a940655e92d2d5a671acb1`，可以用下面[重現最終上傳檔](#重現最終上傳檔)的步驟逐位元重現。
 
-| 階段 | 狀態 |
+## 方法概覽
+
+每個模型把一盤棋轉成一個棋風向量，用 ArcFace 在訓練玩家上學，所以考試時的候選人不必出現在訓練資料裡。訓練資料另外加入 OGS 公開棋譜的約 3 萬位玩家。
+
+**新增測試集（pub2、priv2）** 由九段依序產生「題目 × 候選人」分數矩陣，每段先 z-score 再以目前矩陣的標準差為單位加權：
+
+1. 落子序列模型：四個 6 層 Transformer 成員等權平均，用同色原型比對並扣 hubness 懲罰
+2. 全盤面 MFA-Conformer（JAX）
+3. 三個跨注意力重排器，在前 20 名重新打分
+4. 兩版解耦雙流重排器，在前 30 名重新打分
+5. 由對手段位推出的段位先驗，加上 8,007 人對戰圖的二跳社群項
+6. 凍結 KataGo HumanSL 網路的反事實落子殘差特徵（全域 LDA 與 4-view）
+7. PSDA 後端
+8. 跨盤數組的兩格 Sinkhorn 指派
+9. 前 5 名 logistic regression 重排
+
+**原測試集（pub、priv）** 只用兩個序列模型平均，Hungarian 指派第 1 名、Sinkhorn 排第 2～5 名。
+
+各段原理見 [model_overview.md](docs/model_overview.md)；這次上傳用的成員、參數值與權重見 [final_submission.md](docs/final_submission.md)。實驗紀錄在 GitHub issue（label「研究紀錄」）與 PR。
+
+## 文件
+
+| 文件 | 內容 |
 |---|---|
-| 資料管線（SGF 解析、棋盤引擎、memmap 打包） | 可用 |
-| 8:1:1 玩家切分 + 本地評分協定 | 可用 |
-| n-gram 布局比對 baseline | 可用，**val Top-5 97.50% / Top-1 92.25%** |
-| CNN + Transformer encoder | 未開始，W2–W3，見 [docs/ROADMAP.md](docs/ROADMAP.md) |
-
-> ### 先讀這段再決定要做什麼
->
-> 一個 **7 秒跑完、純 CPU、零神經網路** 的 TF-IDF 布局 n-gram baseline，
-> 在忠實複刻競賽協定的本地評分集上拿到 **Top-5 97.50%**（隨機 1.25%），
-> 且只用**前 10 手**就有 97.75%。test split 獨立確認 97.00%。
->
-> 已排除的作弊可能：gallery 與 query 零重複棋譜；5000 局查詢中只有 5 局與 gallery
-> 共用相同的前 30 手；打亂答案後準確率掉回 1.29%（隨機 1.25%）。
->
-> **所以「訓練一個大 CNN 來辨識玩家」已經不是主線任務。** 剩下的 2.5% 才是。
-> 動手前請先讀 ROADMAP 的「策略修正」一節。
-
----
+| [final_submission.md](docs/final_submission.md) | **最後一次上傳**：九段流程與參數值、各成員權重與訓練設定、MD5、重現步驟、環境與外部資源 |
+| [model_overview.md](docs/model_overview.md) | 方法：各模型的架構、訓練目標、打分公式與融合各段的原理 |
+| [commands.md](docs/commands.md) | 所有指令與設定鍵，含各成員的訓練指令 |
+| [data.md](docs/data.md) | 資料概況、前處理、切分、外部棋譜（OGS） |
+| [competition.md](docs/competition.md) | 官方規則、時程、資料與上傳格式、Q&A 全文 |
+| [results.md](docs/results.md) | 本地模擬集上的研究基準與評分方式 |
+| [CONTRIBUTING.md](CONTRIBUTING.md) | 開發約定、PR 流程、文件同步規則 |
 
 ## 快速開始
 
-新機器從 clone 到跑出 baseline 約 15 分鐘（conda solve 佔一半）。需要兩樣東西：
-這個 repo，以及從 AIdea 下載的 `aicup2026_go_training.tar.xz`（約 440 MB）。
-**資料不在 git 裡，也不該在** —— 見「開發約定」。
-
-所有工作邏輯都在 `python -m gowho.cli`，Makefile 只是 Linux/macOS 的薄包裝。
-Windows 沒有 make，直接用右欄指令，行為完全相同：
-
-| 工作 | Linux / macOS | 所有平台（含 Windows） |
-|---|---|---|
-| 解壓資料 | `make data ARCHIVE=<路徑>` | `tar -xf <archive> -C data/raw --exclude "._*"` |
-| 打包 | `make dataset` | `python -m gowho.cli build-dataset --config configs/data.yaml` |
-| 切分 | `make splits` | `python -m gowho.cli make-splits --config configs/local_eval.yaml` |
-| 評分集 | `make eval-split` | `python -m gowho.cli make-eval --config configs/local_eval.yaml` |
-| baseline | `make ngram` | `python -m gowho.cli ngram --config configs/ngram.yaml` |
-| 同棋力玩家評估 | — | `python -m gowho.cli rank-eval --config configs/ngram.yaml` |
-| 測試 | `make test` | `pytest` |
-
-以下逐步說明每一步的產出與該看到的輸出。
-
-### 步驟 1 — 建環境
-
-PyTorch 刻意不放在 `environment.yml` 裡：conda-forge 的 GPU build 不如官方 wheel 可靠，
-而且 CPU 機器與 GPU 機器需要不同的 build。
+### 1. 建環境
 
 ```bash
-conda env create -f environment.yml     # python 3.11 + numpy / pandas / numba / sklearn …
+conda env create -f environment.yml
 conda activate gowho
-```
-
-接著依機器選一個 torch：
-
-| 機器 | 指令 |
-|---|---|
-| 無 NVIDIA GPU（開發、跑 baseline） | `pip install -r requirements-torch-cpu.txt` |
-| 有 NVIDIA GPU（訓練機） | 先到 [pytorch.org](https://pytorch.org) 確認 CUDA build，再 `pip install -r requirements-torch-cu.txt` |
-
-最後：
-
-```bash
+pip install -r requirements-torch-cpu.txt   # 沒有 NVIDIA GPU
+pip install -r requirements-torch-cu.txt    # 有 GPU；先到 pytorch.org 確認 CUDA 版本
 pip install -e .
-pre-commit install      # 選用；含 nbstripout，notebook 不會產生無法 review 的 diff
 ```
+
+PyTorch 不放在 `environment.yml`：CPU 與 GPU 機器需要不同的 build。開發機的完整套件版本見 [docs/env/gowho_win64_20261124.yml](docs/env/gowho_win64_20261124.yml)（只用來對版本）。Windows 與 Linux 都可以跑；Windows 上的 `.sh` 腳本用 Git Bash 執行。
 
 <details>
-<summary><b>conda 不在 PATH 上？</b></summary>
+<summary>conda 不在 PATH 上？</summary>
 
 - **Windows**：用開始選單的 *Miniforge Prompt*，或跑一次 `conda init powershell` 再重開視窗。
-- **Linux**：若 conda 是由系統套件管理器安裝的，通常會落在 `/opt` 底下而不進 PATH。
-  跑一次 `<安裝路徑>/bin/conda init <你的 shell>`，或在腳本裡
-  `source <安裝路徑>/etc/profile.d/conda.sh`。
-- **macOS / 其他**：官方 installer 通常已處理好。
+- **Linux**：跑一次 `<安裝路徑>/bin/conda init <你的 shell>`，或 `source <安裝路徑>/etc/profile.d/conda.sh`。
 </details>
 
-### 步驟 2 — 驗證環境（不需要資料）
+### 2. 驗證環境（不需要資料）
 
 ```bash
-make test        # 或 pytest
+pytest
 ```
 
-**預期**：`39 passed`。測試完全自給自足，不碰 `data/` —— 其中 `tests/reference_board.py`
-是獨立的 naive 圍棋實作，用來交叉驗證 numba 版的 `board.py`。
-這步過了代表環境沒問題，再去動 1.3 GB 的資料。
+應該全部通過。測試不碰 `data/`。
 
-### 步驟 3 — 解壓原始資料
+### 3. 資料
+
+需要兩份官方資料，都不進 git：
+
+- 訓練資料 v1.1：[AILAB-NDHU/aicup2026-go-dataset](https://github.com/AILAB-NDHU/aicup2026-go-dataset/releases/tag/v1.1) 的 `aicup2026_go_training_v1.1.tar.xz`（210 MB，SHA-256 `e0880a3e…2395e`）
+- 測試資料：AIdea 競賽頁下載的官方測試包，把裡面的 `tests/` 資料夾（`player_identification_*.csv`、`sample_submission_player_v2.csv`）放到 `data/raw_tests_20261108_extract/tests/`
 
 ```bash
-make data ARCHIVE=~/Downloads/aicup2026_go_training.tar.xz
+mkdir -p data/raw_v1.1
+tar -xf aicup2026_go_training_v1.1.tar.xz -C data/raw_v1.1                 # → data/raw_v1.1/training/train_*.csv，約 1.3 GB
+python -m gowho.cli build-dataset --config configs/data.yaml               # 打包 → data/processed/train/，約 1 分鐘
+python -m gowho.cli make-splits   --config configs/local_eval.yaml         # 依玩家切分 → data/interim/splits_v2.csv
+python scripts/final_assembly/prep_official.py                             # 官方考卷 → data/interim/official{1,2}/
 ```
 
-Windows（PowerShell，Windows 10 以後內建 bsdtar）：
+`make-splits` 應該印出：
 
-```powershell
-mkdir -Force data\raw
-tar -xf <archive>.tar.xz -C data\raw --exclude "._*"
+```
+train  6807 players (85.0%),  869851 games (87.0%),   0 candidates (0 heavy)
+val     600 players ( 7.5%),   62758 games ( 6.3%), 600 candidates (50 heavy)
+test    600 players ( 7.5%),   67391 games ( 6.7%), 600 candidates (50 heavy)
 ```
 
-`--exclude "._*"` 是必要的：壓縮檔在 macOS 上製作，帶有 AppleDouble sidecar 檔。
-
-**產出**：`data/raw/training/train_{A,B,C,D,1D,2D,3D,4D,5D,6D}.csv` —— **10 個檔、1.3 GB**，每檔 100,000 列。
-`make data` 會印 `done: 10 csv files`，檔數不對會警告。
-
-### 步驟 4 — 打包成 memmap store
+要訓練或在本地模擬集上評估時，另外建本地評分集（v2 big，2,000 題）：
 
 ```bash
-make dataset
+python -m gowho.cli make-eval --config configs/local_eval.yaml \
+  --set eval.questions_per_size=500 --set eval.out_dir=data/interim/v2/eval_v2_big
 ```
 
-**耗時約 1 分鐘**（逐 chunk 讀，記憶體不會爆）。**產出** `data/processed/train/`，共 440 MB：
+最快的檢查是 n-gram 基線（純 CPU、幾秒鐘）：`python -m gowho.cli ngram --config configs/ngram.yaml`，印出 Top-1／Top-5 就代表資料管線可以跑通。
 
-| 檔案 | 大小 | 內容 |
+## 重現最終上傳檔
+
+分三層，依可用的時間與硬體選一層。
+
+### A. 從權重與中間產物重出上傳檔（約 5 分鐘）
+
+需要上面「快速開始」的 1、3 兩步，以及兩個壓縮包（[Release `final-artifacts`](https://github.com/ShawnChiu/ai-cup-gowho/releases/tag/final-artifacts)）：
+
+| 壓縮包 | 大小 | 內容 |
 |---|---|---|
-| `moves.u16` | 424 MB | 所有對局的著手串接，uint16 點位索引 |
-| `offsets.i64` | 7.6 MB | int64，長度 `n_games + 1` |
-| `meta.parquet` | 8.9 MB | `player_id, game_id, rank, color, n_moves, player_idx, rank_idx` |
+| `gowho_final_checkpoints.zip` | 1.08 GB | 最後一次上傳用到的模型權重（23 個檔） |
+| `gowho_final_intermediates.zip` | 0.51 GB | 出檔用的分數矩陣與逐盤 embedding（不含任何棋譜） |
 
-**預期最後一行**：`games=1000000 players=8007 ranks=10`。
-
-> 想先確認管線通不通，用 `--set data.limit_per_file=5000` 只打包每檔前 5000 列。
-
-### 步驟 5 — 切分與本地評分集
+兩包的目錄結構都和 `runs/` 相同，解壓到專案根目錄（各附 `README.md` 與 `MD5SUMS.txt`）：
 
 ```bash
-make splits
-make eval-split
+unzip gowho_final_checkpoints.zip   'runs/*'
+unzip gowho_final_intermediates.zip 'runs/*'
+bash scripts/final_assembly/reproduce_final.sh
 ```
 
-`make splits` **產出** `data/interim/splits.csv`（152 KB；`player_idx, split, is_candidate, n_black_games`），並印出：
+[`reproduce_final.sh`](scripts/final_assembly/reproduce_final.sh) 依序做：舊題 800 列 → 新題不含雙流重排器的分數 → 兩個雙流重排器打分（需要 NVIDIA GPU，各約 10 秒）→ Tier-2 大合體 → Tier-3（換成 8,007 人社群圖）→ 上傳前格式檢查。最後印出：
 
 ```
-train  6405 players (80.0%),  573404 games (57.3%),   0 candidates
-val     801 players (10.0%),  213222 games (21.3%), 400 candidates
-test    801 players (10.0%),  213374 games (21.3%), 400 candidates
+Tier-2  a509afbf4866bc83e365fb88ee29d0ef  （上傳檔 a509afbf4866bc83e365fb88ee29d0ef）
+Tier-3  38a55f9311a940655e92d2d5a671acb1  （最後一次上傳 38a55f9311a940655e92d2d5a671acb1）
+重現成功：runs/repro/tier3.csv 和最後一次上傳檔逐位元相同
 ```
 
-`make eval-split` **產出** `data/interim/local_eval/{val,test}/`，合計約 118 MB：
+輸出都在 `runs/repro/` 與 `runs/final_grand/repro_*`。這條路徑在全新 clone、只放官方資料與兩個壓縮包的環境實測過（Windows 11、RTX 3070 Ti，4 分 34 秒）。
 
-| 檔案 | 大小（val） | 內容 |
+### B. 從權重重算中間產物
+
+每個中間產物由哪個指令產生，見 `gowho_final_intermediates.zip` 裡的 `README.md`，以及 [final_submission.md](docs/final_submission.md#成員與權重)「成員與權重」一節。大多是 `moveseq-eval`、`rerank-score` 與 `scripts/` 下各家族的打分腳本，GPU 上各需幾分鐘到半小時。
+
+### C. 從頭訓練
+
+依序（指令都在 [commands.md](docs/commands.md)；時間以 RTX 3070 Ti 8 GB 為準）：
+
+| 步驟 | 指令位置 | 硬體與時間 |
 |---|---|---|
-| `candidates.csv` | 55 MB | 400 候選 × 100 盤 gallery，官方欄位格式 |
-| `questions.csv` | 6.8 MB | 400 題，`question_id, num_games, sgf_1…sgf_20, color_1…color_20` |
-| `answers.csv` | 10 KB | 正解；官方不會給，只用於本地評分 |
+| 1. OGS 外部棋譜（13 GB 下載）→ `data/processed/ogs/` | commands.md「外部棋譜（OGS）」 | CPU |
+| 2. 序列模型下一手預訓練 | commands.md「序列模型」 | GPU，4 小時 |
+| 3. 序列成員 B63c、B138（全員 24 epoch）、B80、B80all、B84 下一手頭 → B90；B80 系列在 pub2、priv2 各微調 300 步 | commands.md「重現目前最佳」1、2、5 步與「重現最終提交檔」 | GPU，每個 12 epoch 成員約 6 小時 |
+| 4. 跨注意力重排器 B78、B110、B131 | commands.md「重現目前最佳」3、6 步 | GPU，各約 2.5 小時 |
+| 5. MFA-Conformer v1 與全員版 | `scripts/mfa_conformer/run_plan_c.sh`、`desk_run_plan_c_all12.sh` | JAX，Colab TPU v5e-1 |
+| 6. KataGo HumanSL 殘差特徵與 LDA | commands.md「大合體成員」 | GPU 抽特徵、CPU 閉式解 |
+| 7. 雙流重排器 25k 版與全員版 | commands.md「大合體成員」、[final_submission.md](docs/final_submission.md#各成員的訓練設定) | GPU，數小時 |
+| 8. 對手頭標籤、段位配對核 | commands.md「大合體成員」、「對手錨定段位先驗」 | GPU 約 7 分鐘、CPU |
+| 9. 由權重產生中間產物，再跑 A 的 `reproduce_final.sh` | 見 B | — |
 
-兩個 split 各印一行 `[val] 400 candidates x 100 gallery games, 400 questions -> …`。
-seed 固定（val 用 0、test 用 1），任何機器產出的檔案都相同。
+從頭訓練的限制（詳見 [final_submission.md](docs/final_submission.md#尚未進-repo-的部分)「尚未進 repo 的部分」）：
 
-### 步驟 6 — 跑 baseline
+- `runs/b138_ep24/sub/` 的出檔混合與三個重排器分數，當時是由研究腳本產生，還沒整理成 repo 裡的單一指令；這些檔已收在中間產物包裡。
+- 從頭重訓的模型與已存權重不會逐位元相同（GPU 非決定性、Colab 硬體不同），結果只會在浮點誤差的量級內不同。
+- 部分研究用的驗證腳本預設 Linux 路徑，跑之前先 `export GOWHO_ROOT=$(pwd)`。
 
-```bash
-make ngram
-```
+## 主要模組的輸入與輸出
 
-**耗時 7 秒**，純 CPU。預設跑 val split，**預期輸出**：
-
-```
-fitting on 400 candidates
-opening n-gram baseline [val split]
-Top-1 92.25%   Top-5 97.50%   (n=400, 400 candidates, random Top-5 = 1.25%)
-   5 query games: Top-1 85.00%  Top-5 94.00%  (n=100)
-  10 query games: Top-1 91.00%  Top-5 96.00%  (n=100)
-  15 query games: Top-1 95.00%  Top-5 100.00%  (n=100)
-  20 query games: Top-1 98.00%  Top-5 100.00%  (n=100)
-```
-
-數字對得上就代表整條管線在新機器上重現成功。試變化不要改 config 檔，用 `--set`：
-
-```bash
-python -m gowho.cli ngram --config configs/ngram.yaml --set ngram.n_opening=10
-```
-
-要測「同棋力的不同玩家」而不是把十個棋力混在一起，執行：
-
-```bash
-python -m gowho.cli rank-eval --config configs/ngram.yaml
-```
-
-會先印出全部棋力的結果（與 `ngram` 相同），再依序印出 D、C、B、A、1D 到 6D：
-
-```
-opening n-gram baseline [val split, all ranks]
-Top-1 92.25%   Top-5 97.50%   (n=400, 400 candidates, random Top-5 = 1.25%)
-...
-same-rank players [D]
-Top-1 95.83%   Top-5 97.92%   (n=48, 46 candidates, random Top-5 = 10.87%)
-   5 query games: Top-1 84.62%  Top-5 92.31%  (n=13)
-  ...
-same-rank players [A]
-Top-1 100.00%   Top-5 100.00%   (n=19, 22 candidates, random Top-5 = 22.73%)
-```
-
-每個等級只用該等級的候選玩家互相比較，所以候選池從 400 縮到 19–59 人。
-括號裡的候選數和隨機基準就是拿來抵銷這件事的：A 的 Top-5 100% 要跟它自己的
-22.73% 比，不能跟全體的 1.25% 比，否則會誤以為同棋力反而更好認。
-
-test split 留到最後才碰（`--set eval.run_on=test`）。
-
-### 訓練機可以跳過步驟 3–5
-
-打包後只需要把 `data/processed/train/`（440 MB）與 `data/interim/`（118 MB）同步過去，
-不必在兩台機器各放一份 1.3 GB 的原始 CSV。在已經跑完管線的機器上：
-
-```bash
-bash scripts/sync_to_trainer.sh user@gpu-box [遠端 repo 路徑]
-```
-
-訓練機自己只要做步驟 1–2（torch 裝 cu 版）。程式碼走 git，不走這個腳本。
-Windows 端若透過 SSH 跑長時訓練又沒有 tmux，用 `scripts/train_bg.ps1` 背景啟動並 tail log。
-
-> `make smoke` 與 `make train` 目前會失敗：`configs/smoke.yaml`、`configs/baseline_cnn.yaml`
-> 還不存在，`cli train` 本身也還是 stub。那是 W2–W3 的里程碑，見 [docs/ROADMAP.md](docs/ROADMAP.md)。
-
----
-
-## 資料規格（已掃過全部 1,000,000 列驗證）
-
-| 項目 | 事實 |
-|---|---|
-| 檔案 | `train_{A,B,C,D,1D,2D,3D,4D,5D,6D}.csv`，每檔 100,000 列 |
-| 欄位 | `player_id,game_id,rank,color,sgf_content`，UTF-8、**CRLF** |
-| 玩家 | **8,007 位**，每位只屬於一個 rank |
-| 每人局數 | 高度偏斜：中位數 25 盤黑棋，但 1,281 位有 ≥120 盤，最多 1,135 盤 |
-| 執色 | 每檔黑白各半 |
-| SGF | 一律 `(;SZ[19];B[..];W[..];…)`。**零 pass、零讓子、零分支、無其他 tag** |
-| 手數 | 100–380，平均 222 |
-
-棋力 10 級由弱至強：`D < C < B < A < 1D < 2D < 3D < 4D < 5D < 6D`。
-
-`game_id` **不是全域唯一**：每個 rank 檔各自從 `g_0000001` 編起。要唯一識別一盤棋
-必須用 `(rank, game_id)`。
-
-### 競賽提供的檔案
-
-- **候選庫**：400 位候選 × 100 盤 = 40,000 盤，僅執黑。`game_id, player_id, sgf_content, color`
-- **測試題**：400 題，查詢 5/10/15/20 盤各 100 題，合併於同一列，僅執黑。
-  `question_id, num_games, sgf_1…sgf_20, color_1…color_20`
-
----
-
-## 切分與本地評分協定
-
-切分依**玩家身分**，絕不依棋譜 —— 這是 re-identification 任務，
-拿模型訓練過的玩家的棋譜來驗證等於什麼都沒量到。
-
-8:1:1 的切分經過**候選資格分層**：候選人需要 `gallery_size + max(query_sizes)` = 120 盤黑棋，
-而只有 1,281/8,007 位符合，隨機切 10% 只會得到約 128 位，湊不出 400 人的候選池。
-所以 val 與 test 各先拿 400 位合格玩家，再用一般玩家補到 10% 配額。
-
-```
-train  6,405 玩家 (80.0%)   573,404 局 (57.3%)     0 候選
-val      801 玩家 (10.0%)   213,222 局 (21.3%)   400 候選   <- 對應 Public
-test     801 玩家 (10.0%)   213,374 局 (21.3%)   400 候選   <- 對應 Private，最後才碰
-```
-
-> **注意玩家比例與棋譜比例的落差**：候選資格篩的是局數多的玩家，所以 8:1:1 的玩家切分
-> 換算成棋譜是 57:21:21。其中 800 位候選玩家就佔了 35.6% 的棋譜（這部分無法避免），
-> 另外 802 位「補額」玩家佔 7.0%（這部分可以還給訓練集，見 ROADMAP）。
-
-mock 檔案使用**與官方完全相同的欄位格式**，所以同一套推論程式對 mock 與正式檔都能跑。
-
----
+| 模組 | 輸入 | 輸出 |
+|---|---|---|
+| `build-dataset`（`sgf.py`、`data.py`） | `data/raw_v1.1/training/train_*.csv` | `data/processed/train/`：`moves.u16`、`offsets.i64`、`meta.parquet`（memmap 棋譜庫） |
+| `make-splits`（`splits.py`） | 棋譜庫 | `data/interim/splits_v2.csv`（依玩家切 train／val／test） |
+| `make-eval`（`localeval.py`） | 棋譜庫、切分 | `data/interim/v2/eval_v2_big/{val,test}/`（官方格式的模擬考卷） |
+| `prep_official.py` | 官方測試包 | `data/interim/official{1,2}/`（官方考卷，同評分集格式） |
+| `build-external`（`external.py`） | OGS `sgfs-by-date.tar.gz` | `data/processed/ogs/`（去重、防洩漏後的外部棋譜庫） |
+| `moveseq-train`（`moveseq/`） | 棋譜庫（＋OGS） | `runs/<名稱>/final.pt` |
+| `moveseq-eval` | 權重、考卷 | 題目 × 候選人分數 `scores_*.npz`；逐盤與對手 embedding `*.npz` |
+| `rerank-train`／`rerank-score`（`rerank/`） | 序列模型權重、融合分數 | 重排器權重；前 20 名分數 `*.npz` |
+| `rank-prior`（`rankprior.py`） | 對手頭輸出 `heads.npz` | 段位配對核 `rank_prior.npz` |
+| `scripts/mfa_conformer/` | 棋譜庫（＋OGS） | `arcface_final.pkl`、embedding 與分池微調後分數 `*.npz` |
+| `scripts/humansl/` | KataGo `b18c384nbt-humanv0.ckpt`、考卷 | 殘差 embedding、LDA／4-view 分數 `*.npz` |
+| `scripts/dual_rerank/` | 序列模型權重、候選池分數 | 重排器權重；前 30 名分數 `dualrr_*.npz` |
+| `scripts/final_assembly/build_*_submission.py` | 以上各項的分數與 embedding | 1,600 列提交檔 CSV，與 `runs/final_grand/<tag>/S_grand_*.npz` |
+| `scripts/check_submission.py` | 提交檔 CSV、官方測試包 | 上傳前格式檢查（PASS／FAIL） |
 
 ## 目錄結構
 
 ```
 src/gowho/
-  sgf.py          SGF 解析（定長切片，非通用 parser）
-  board.py        numba 圍棋規則：提子、氣、劫
-  features.py     盤面 -> 19×19×19 平面；D4 處理；取樣策略
-  data.py         memmap store
-  splits.py       8:1:1 分層切分
-  localeval.py    產生官方格式的 mock 候選庫與題目
-  evaluate.py     Top-1/Top-5，含依查詢盤數的分解
-  matching.py     聚合、CSLS、rank 先驗、Sinkhorn
-  baselines/ngram.py
-  models/         W2–W3
-  cli.py
+  sgf.py           SGF 解析（定長切片）
+  board.py         numba 圍棋規則：提子、氣、劫
+  data.py          memmap 棋譜庫
+  splits.py        依玩家切分
+  localeval.py     產生官方格式的本地評分集
+  evaluate.py      Top-1／Top-5、官方分數、評分集 loss
+  matching.py      CSLS、段位先驗、Sinkhorn、分數融合
+  scoring.py       同色原型、hubness 等打分規則
+  ensemble.py      多模型分數融合、重排、兩格 Sinkhorn、前 5 名 LR 重排
+  rankprior.py     對手錨定段位先驗：配對核、對手段位、段位後驗
+  external.py      外部棋譜（OGS）轉成棋譜庫
+  submission.py    輸出提交檔
+  moveseq/         序列模型：真實盤面特徵、訓練、推論
+  rerank/          前 20 名跨注意力重排器
+  baselines/       n-gram 基線
+  features.py、models/   早期的盤面模型（最後一次上傳沒有用到）
+  cli.py           所有指令的入口
+scripts/
+  final_assembly/    最後上傳檔的出檔、重現（reproduce_final.sh）與官方池留一法檢查
+  humansl/           KataGo HumanSL 反事實落子殘差特徵（issue #183）
+  mfa_conformer/     MFA-Conformer 身分模型，JAX（issue #185）
+  dual_rerank/       解耦雙流重排器（issue #184）
+  opp_community/     8,007 人對手社群圖：對手頭標籤與評測（issue #198）
+  grand_eval/        v2 big 上的大合體評測台與研究腳本共用模組
+  katago_ai/         超人版 KataGo 特徵（issue #188，沒採用）
+  cross_modal_rerank/ 跨模態雙流重排器（issue #198，沒採用）
+  check_submission.py  上傳前格式檢查
+  check_official.py    官方考卷統計與重複檢查
+  score_lab.py         打分實驗台（用快取的向量試打分規則）
 tests/
-  reference_board.py   獨立的 naive 圍棋實作，用來交叉驗證 board.py
+  reference_board.py   獨立的 naive 圍棋實作，交叉驗證 board.py
 ```
 
-### 兩個值得知道的實作決定
+## 外部資源
 
-**棋盤引擎用 numba，一盤只重放一次。** 特徵建構實測 **126,484 盤面/秒/核心**，
-訓練時只需要約 5,000 盤面/秒就能餵滿 GPU —— 快了 25 倍，DataLoader 不會成為瓶頸。
-`cache=True` 是必要的：Windows 的 DataLoader 用 spawn，每個 worker 都會重新 JIT。
+- OGS 公開棋譜：[za3k.com/ogs](https://za3k.com/ogs/) 的 2025 年版 `sgfs-by-date.tar.gz`，經 OGS 許可轉發，依官方 Q&A Q3 用於研究並註明出處，不再散布。
+- KataGo HumanSL 預訓練模型 `b18c384nbt-humanv0.ckpt`：[KataGo v1.15.0 release](https://github.com/lightvector/KataGo/releases/tag/v1.15.0)，全程凍結權重，只抽特徵；`scripts/humansl/probe_humansl.py` 會自動下載。
 
-**棋步顏色不存。** 已驗證黑白嚴格交替、首手為黑、無 pass，所以 ply `t` 的顏色由 `t % 2` 決定。
-省下一半儲存空間，也讓整個 store 縮到 440 MB。
+其餘模型都由本隊從頭訓練。
 
----
+## 參與開發
 
-## 開發約定
-
-- 所有工作邏輯放在 `python -m gowho.cli <cmd> --config <yaml>`，Makefile 只是 Linux 端的薄包裝
-- 路徑一律 `pathlib`，進入點一律 `if __name__ == "__main__"` 保護（Windows 用 spawn）
-- 設定用 YAML，臨時調整用 `--set key.path=value`，不要改 config 檔來跑實驗
-- pre-commit 含 nbstripout，notebook 不會產生無法 review 的 diff
-- `data/`、`runs/`、checkpoint 都不進 git
+開發約定、PR 流程，以及改程式時要同步更新哪些文件，見 [CONTRIBUTING.md](CONTRIBUTING.md)。

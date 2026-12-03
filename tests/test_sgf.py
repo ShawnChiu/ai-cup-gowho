@@ -1,9 +1,52 @@
 import numpy as np
 import pytest
 
-from gowho.sgf import SgfFormatError, coord_to_point, moves_to_sgf, parse_moves
+from gowho.sgf import SgfFormatError, coord_to_point, moves_to_sgf, parse_handicap, parse_moves
 
 SAMPLE = "(;SZ[19];B[pd];W[dp];B[qp];W[dc];B[oq];W[qf])"
+SAMPLE_HD = "(;SZ[19]HD[1];B[pd];W[dp];B[qp];W[dc];B[oq];W[qf])"
+
+
+def test_handicap_tag_is_skipped_by_the_move_parser():
+    assert np.array_equal(parse_moves(SAMPLE_HD), parse_moves(SAMPLE))
+
+
+@pytest.mark.parametrize(
+    ("sgf", "expected"),
+    [
+        (SAMPLE, None),
+        (SAMPLE_HD, 1),
+        (SAMPLE_HD.replace("HD[1]", "HD[0]"), 0),
+        (SAMPLE_HD.replace("HD[1]", "HD[12]"), 12),
+    ],
+)
+def test_parse_handicap(sgf, expected):
+    assert parse_handicap(sgf) == expected
+
+
+def test_round_trip_with_handicap():
+    assert moves_to_sgf(parse_moves(SAMPLE_HD), handicap=parse_handicap(SAMPLE_HD)) == SAMPLE_HD
+
+
+def test_official_record_layout_parses():
+    # First record of the official public candidate file, truncated to whole moves.
+    sgf = "(;SZ[19]HD[0];B[pp];W[dq];B[pc];W[dd];B[do];W[dl])"
+    assert parse_handicap(sgf) == 0
+    assert len(parse_moves(sgf)) == 6
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "(;SZ[19]HD[];B[pd])",  # empty value
+        "(;SZ[19]HD[x];B[pd])",  # non-numeric value
+        "(;SZ[19]HD[0]HD[1];B[pd])",  # repeated tag
+        "(;SZ[19]KM[6.5];B[pd])",  # any other tag
+    ],
+)
+def test_rejects_malformed_header(bad):
+    with pytest.raises(SgfFormatError):
+        parse_moves(bad)
 
 
 def test_parses_coordinates_column_then_row():

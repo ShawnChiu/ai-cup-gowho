@@ -1,0 +1,103 @@
+inherits: local_eval.yaml
+
+# Move-sequence Transformer: one token per move, no board CNN (src/gowho/moveseq).
+# 12 epochs take 3 hours on an RTX 3070 Ti and score 0.694 on v2 big.
+moveseq:
+  dim: 256
+  layers: 6
+  heads: 8
+  ffn: 1024
+  dropout: 0.1
+  # (2R+1)^2 board patch rebuilt on the GPU without captures.
+  approx_patch: true
+  patch_radius: 3
+  # Exact per-move features from a replay with captures:
+  #   0 -- none
+  #   1 -- 5x5 window, captures, liberties, group size, ataris
+  #   2 -- 7x7 window plus neighbouring groups' liberties and ko
+  exact_features: 1
+  token_dropout: 0.0
+  arcface_scale: 32.0
+  arcface_margin: 0.2
+  max_moves: 320
+
+train:
+  device: auto
+  epochs: 12
+  batch_size: 128
+  learning_rate: 0.0005
+  weight_decay: 0.01
+  warmup_steps: 1000
+  lr_schedule: cosine
+  min_lr_factor: 0.02
+  grad_clip: 1.0
+  # Exponential moving average of the weights (e.g. 0.999); the per-epoch
+  # scores and the checkpoints then use the average. null = off.
+  ema_decay: null
+  amp: true
+  # Random board symmetry per game. Hurt the CNN; untested here.
+  d4: false
+  # Held-out games of training players, for the per-epoch memorisation check.
+  val_games: 2048
+  log_every: 500
+  # Score eval.out_dir after every N epochs (0 = never).
+  eval_every_epochs: 1
+  # null = only the final checkpoint.
+  checkpoint_every_epochs: null
+  # Exact features are replayed once and memory-mapped here (2.2 GB for v1).
+  feature_cache: data/processed/moveseq_features.npy
+  # Splits whose players are trained on; adding val means scoring on test only.
+  player_splits: [train]
+  # Set to an int to train on a random subset of games (smoke runs).
+  limit_games: null
+  # Drop games above HD[n] (also from extra_store); null = keep all. HD[2+]
+  # records swap B/W and no official test game is past HD[1].
+  max_handicap: null
+  # External players (configs/ogs.yaml, build-external) trained as extra
+  # ArcFace classes: an int drawn at random with extra_seed (null = seed), or
+  # all. 0 = off. Their exact features are cached inside extra_store.
+  extra_store: data/processed/ogs
+  extra_players: 0
+  extra_seed: null
+  # Start from these weights (same moveseq settings) instead of random ones.
+  init_checkpoint: null
+  # Fine-tune init_checkpoint on one candidate pool (a candidates.csv): each
+  # candidate becomes an extra ArcFace class, initialised at its mean gallery
+  # embedding; the run is then `steps` steps of batches holding `enroll_batch`
+  # gallery games (null = half the batch). Tune one model per pool and only
+  # answer that pool with it (Public and Private pools must not mix).
+  enroll: null
+  steps: null
+  enroll_batch: null
+  # GE2E-style prototype loss: batches of `players` x `games_per_player`, each
+  # game scored against the batch's per-player means (its own leave-one-out),
+  # plus arcface_weight x the ArcFace loss. players: 0 = off (plain ArcFace).
+  proto:
+    players: 0
+    games_per_player: 4
+    temperature: 0.05
+    arcface_weight: 0.5
+    # Set 0 to keep only the player-grouped batches (plain ArcFace).
+    loss_weight: 1.0
+    # games: players drawn in proportion to their games; players: uniformly.
+    sampling: games
+  log_file: runs/moveseq/train.log
+  checkpoint_dir: runs/moveseq/checkpoints
+  checkpoint: runs/moveseq/final.pt
+
+eval:
+  # The per-epoch score is the main comparison set, not the 400-question default.
+  out_dir: data/interim/v2/eval_v2_big
+  device: auto
+  embedding_batch_size: 256
+  # Same-colour prototypes with shrinkage, minus a gallery hub penalty.
+  shrinkage: 10.0
+  hubness_weight: 0.5
+  hubness_k: 30
+  # 8-way symmetry average; only for a model trained with train.d4.
+  d4_tta: false
+  # Set to an .npz path to save the score matrix for ensembling.
+  scores_path: null
+
+run:
+  name: moveseq

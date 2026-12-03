@@ -1,7 +1,7 @@
 seed: 0
 
 data:
-  raw_dir: data/raw/training
+  raw_dir: data/raw_v1.1/training
   store_dir: data/processed/train
   chunk_size: 20000
   # Set to an int to pack only the first N rows of each rank file (smoke runs).

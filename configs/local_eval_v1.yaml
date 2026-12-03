@@ -1,0 +1,42 @@
+inherits: data.yaml
+
+# FIRST split layout, kept so runs trained on it (cnn_10ep ... handicap_ep20)
+# can still be evaluated and the split rebuilt. New work uses local_eval.yaml.
+# Its eval sets live under data/interim/local_eval*; never score a model trained
+# on the new split against them -- most of these candidates are in its train set.
+#
+# Train / val / test over the 8,007 players -- by identity, never by game.
+# Stratified on candidate eligibility: a candidate needs
+# gallery_size + max(query_sizes) = 120 black games and only 1,281 players have
+# that many, so a plain random 10% slice would yield ~128 candidates instead of
+# the 400 the competition poses. val and test each take 400 eligible players
+# first.
+#
+# return_fill_to_train: val and test hold only their 400 candidates and every
+# other player goes to train (7,207 / 400 / 400). The 802 players that used to
+# pad val/test to 8:1:1 were never scored, so this only adds training data.
+# Candidates are drawn before the fill step, so they -- and every eval set built
+# from them -- are identical to the old 8:1:1 split. runs/cnn_10ep was trained
+# on that split; to rebuild it, see docs/commands.md.
+split:
+  path: data/interim/splits_full.csv
+  ratios: [8, 1, 1]
+  return_fill_to_train: true
+  seed: 0
+
+# Local mirror of the competition scoring protocol. val stands in for Public,
+# test for Private -- keep test untouched until the very end.
+eval:
+  out_dir: data/interim/local_eval
+  run_on: val
+  n_candidates: 400
+  gallery_size: 100
+  query_sizes: [5, 10, 15, 20]
+  questions_per_size: 100
+  # Mirrors the real data: candidates and queries are black games only.
+  black_only: true
+  # The official set has 400 questions and 400 candidates, which MIGHT be a
+  # bijection. Leaving this false keeps that unverified guess out of the mock;
+  # flip it on only to exercise gowho.matching.sinkhorn.
+  unique_answers: false
+  seed: 0

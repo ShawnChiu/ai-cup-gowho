@@ -1,0 +1,16 @@
+inherits: handicap.yaml
+
+# White's opening is a reply to black's, so it says less about the player: with
+# one game per question, a white question scores about half a black one with
+# opening features alone (docs/analysis.md section 5). This spends a quarter of
+# white's 32 plies on the first 60 moves instead of half, and the rest later.
+# Black keeps the even split. Can fine-tune from a handicap checkpoint (no
+# weight shape changes) or train from scratch; compare against handicap.yaml.
+features:
+  white_opening_fraction: 0.25
+
+train:
+  max_handicap: 1
+
+run:
+  name: white_midgame

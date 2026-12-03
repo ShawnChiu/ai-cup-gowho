@@ -1,6 +1,6 @@
 # Thin convenience wrapper for Linux/macOS.
 # All real logic lives in `python -m gowho.cli`, so Windows runs the same
-# commands without needing make -- see the command table in README.md.
+# commands without needing make -- see docs/commands.md.
 #
 # Every target assumes the `gowho` env is already active. If `conda` is not on
 # PATH, see "conda 不在 PATH 上?" in README.md.
