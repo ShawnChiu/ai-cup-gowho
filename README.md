@@ -152,11 +152,11 @@ Tier-3  38a55f9311a940655e92d2d5a671acb1  （最後一次上傳 38a55f9311a94065
 | 6. KataGo HumanSL 殘差特徵與 LDA | commands.md「大合體成員」 | GPU 抽特徵、CPU 閉式解 |
 | 7. 雙流重排器 25k 版與全員版 | commands.md「大合體成員」、[final_submission.md](docs/final_submission.md#各成員的訓練設定) | GPU，數小時 |
 | 8. 對手頭標籤、段位配對核 | commands.md「大合體成員」、「對手錨定段位先驗」 | GPU 約 7 分鐘、CPU |
-| 9. 由權重產生中間產物，再跑 A 的 `reproduce_final.sh` | 見 B | — |
+| 9. B138 出檔混合與三個重排器在它前 20 名的分數（`runs/b138_ep24/sub/`） | `OUT=runs/b138_ep24/sub bash scripts/final_assembly/make_b138_sub.sh`（commands.md「重現最終提交檔」） | GPU，約 2 分鐘 |
+| 10. 由權重產生其餘中間產物，再跑 A 的 `reproduce_final.sh` | 見 B | — |
 
 從頭訓練的限制（詳見 [final_submission.md](docs/final_submission.md#尚未進-repo-的部分)「尚未進 repo 的部分」）：
 
-- `runs/b138_ep24/sub/` 的出檔混合與三個重排器分數，當時是由研究腳本產生，還沒整理成 repo 裡的單一指令；這些檔已收在中間產物包裡。
 - 從頭重訓的模型與已存權重不會逐位元相同（GPU 非決定性、Colab 硬體不同），結果只會在浮點誤差的量級內不同。
 - 部分研究用的驗證腳本預設 Linux 路徑，跑之前先 `export GOWHO_ROOT=$(pwd)`。
 
@@ -201,7 +201,7 @@ src/gowho/
   features.py、models/   早期的盤面模型（最後一次上傳沒有用到）
   cli.py           所有指令的入口
 scripts/
-  final_assembly/    最後上傳檔的出檔、重現（reproduce_final.sh）與官方池留一法檢查
+  final_assembly/    最後上傳檔的出檔、重現（reproduce_final.sh、make_b138_sub.sh）與官方池留一法檢查
   humansl/           KataGo HumanSL 反事實落子殘差特徵（issue #183）
   mfa_conformer/     MFA-Conformer 身分模型，JAX（issue #185）
   dual_rerank/       解耦雙流重排器（issue #184）

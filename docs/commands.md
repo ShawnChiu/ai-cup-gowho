@@ -391,7 +391,15 @@ python -m gowho.cli ensemble-submit --config configs/ensemble_b135.yaml
 python -m gowho.cli ensemble-submit --config configs/ensemble_final.yaml
 ```
 
-- 設定檔裡的重排器分數（`runs/b138_ep24/sub/rr*_<tag>.npz`）、逐盤 embedding、B126 混合，都是研究腳本 `runs/b14b_all/submit14b.sh 2 2 runs/b138_ep24/sub` 產生的（不在 repo；產物收在中間產物包 `gowho_final_intermediates.zip`）。它照上面的 1、2 依序跑 moveseq-eval、ensemble-submit、rerank-score
+- 設定檔裡的重排器分數（`runs/b138_ep24/sub/rr*_<tag>.npz`）、B138 逐盤 embedding，以及重排器打分用的候選池（B126 混合換成 B138，`configs/ensemble_b138_base126.yaml`），由下面這行從權重重算（GPU，3070 Ti 上全部約 2 分鐘）。產物也收在中間產物包 `gowho_final_intermediates.zip`，只重出上傳檔時不必重算：
+
+  ```bash
+  bash scripts/final_assembly/make_b138_sub.sh                          # 輸出到 runs/repro/b138_sub，和 runs/b138_ep24/sub 比對
+  OUT=runs/b138_ep24/sub bash scripts/final_assembly/make_b138_sub.sh   # 從頭訓練時：產生在 ensemble_final.yaml 與大合體讀的位置
+  ```
+
+  依序跑 moveseq-eval（B138 原始分數與逐盤 embedding）→ ensemble-submit `ensemble_b138_base126.yaml`（候選池）→ rerank-score B78、B110、B131 → ensemble-submit `ensemble_final.yaml`（存 `ens_final_<tag>.npz`，大合體的輸入），最後比對提交檔 MD5。B138 分數、重排器分數、逐盤 embedding 的路徑改指到輸出資料夾，改好的設定檔存在那裡，不動 `configs/`。需要的輸入（序列成員分數、CNN embedding `runs/seq_proto/emb/` 等）缺檔時會先列出來。這一串原本由研究腳本產生，這支腳本用 repo 的指令照同樣順序重做
+- 檢查（2026-12-07）：從權重跑 `make_b138_sub.sh`，`runs/b138_ep24/sub/` 的候選池、三個重排器分數、`ens_final` 兩池共 10 個分數檔與 2 個逐盤 embedding，和研究時的檔逐位元相同（最大差 0），提交檔 MD5 也相同（`28b2a396…`）
 - 全員重訓用 `train.player_splits=[train,val,test]`（設定鍵見上方「序列模型」）
 - 檢查（2026-11-24）：用已存的分數與 embedding 跑上面這行，1,600 列和提交檔逐列相同，MD5 也相同（`28b2a396…`）。`wide_head` 的 weight 設 0 時，會重現不含 B137 的版本
 
