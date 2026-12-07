@@ -65,7 +65,7 @@
 | Sinkhorn 溫度 `t`、第二格代價 `λ`、迭代數 | `sinkhorn_bucket_two_slot` | 0.03、5.0、300 |
 | LR 正則化 `C`、混合權重 `w` | `top5_local_rerank` | 0.03、0.5 |
 
-**重排器的候選池。** 三個重排器打分用的「前 20 名」不是第 1 步的四成員序列混合，而是另一個只有兩個成員的混合：B138 的原始分數（不分池微調）與 B80 分池微調後的分數的平均，再縮放到 CNN 混合分數的標準差（CNN 權重為 0，只決定尺度；[ensemble.py](../src/gowho/ensemble.py) `combine`，`seq_weight=1.0`）。重排器本身沒有重訓：B78 與 B131 用 B63c 編碼器、B110 用 B80 編碼器；把 B63c 換成 B138 只改了候選池，三個重排器在新的前 20 名重新打分。
+**重排器的候選池。** 三個重排器打分用的「前 20 名」不是第 1 步的四成員序列混合，而是另一個只有兩個成員的混合：B138 的原始分數（不分池微調）與 B80 分池微調後的分數的平均，再縮放到 CNN 混合分數的標準差（CNN 權重為 0，只決定尺度；[ensemble.py](../src/gowho/ensemble.py) `combine`，`seq_weight=1.0`）。重排器本身沒有重訓：B78 與 B131 用 B63c 編碼器、B110 用 B80 編碼器；把 B63c 換成 B138 只改了候選池，三個重排器在新的前 20 名重新打分。候選池的設定是 [ensemble_b138_base126.yaml](../configs/ensemble_b138_base126.yaml)；這一串（候選池、三個重排器分數、B138 出檔混合 `runs/b138_ep24/sub/`）從權重重算用 [make_b138_sub.sh](../scripts/final_assembly/make_b138_sub.sh)，見 [commands.md](commands.md#重現最終提交檔2026-11-24)「重現最終提交檔」。
 
 ## 重現（從已存的中間產物）
 
@@ -269,7 +269,6 @@ python scripts/cross_modal_rerank/eval_f2_grand.py      # v2 big val 掃混合�
 
 ## 尚未進 repo 的部分
 
-- B138 出檔混合：`runs/b138_ep24/sub/` 的 `ens_final_{pool}.npz`、重排器 B78／B110／B131 在它前 20 名的分數（`rr*_{pool}.npz`）與逐盤 embedding，是研究腳本 `runs/b14b_all/submit14b.sh 2 2 runs/b138_ep24/sub` 產生的。這支腳本寫死兩個 worktree 的 `src`（PR #187 的 `feat/ensemble-final` 與 PR #177 的 `feat/moveseq-full-retrain`），還沒整理成 repo 裡的指令。這些產物已收在中間產物包 `gowho_final_intermediates.zip`，重出上傳檔不需要重跑這支腳本。
 - MFA-Conformer 訓練 log 沒有印套件版本。同期 Colab TPU 映像的版本見下方「環境」，那是 colab-cli 的歷史紀錄，不是訓練 log 本身；Optax 版本沒有任何紀錄。
 - `b18c384nbt-humanv0.ckpt` 桌機沒有存檔，沒有算雜湊；以 KataGo v1.15.0 release 頁面的檔案為準。
 - 跨模態雙流重排器訓練時 Colab 上的 torch 版本沒有記錄（log 只記了 L4、bf16 autocast，以及套件路徑 `/usr/local/lib/python3.13/dist-packages/torch`）。下方「環境」的 Colab GPU 版本是事後另開實例查的。

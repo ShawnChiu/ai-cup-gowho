@@ -1,0 +1,43 @@
+# 三個重排器（B78、B110、B131）在最終上傳檔打分用的候選池：B126 的兩成員混合，B63c 那一格換成 B138。
+# 和 ensemble_b104.yaml 只差 seq_files 第一格、save_scores、submit.out，重排與 LR 關掉（只存混合分數）。
+# 由 scripts/final_assembly/make_b138_sub.sh 呼叫；見 docs/commands.md「重現最終提交檔」。
+ensemble:
+  backend:
+    shrinkage: 10.0
+    hubness: 0.5
+    hubness_k: 30
+  cnn_groups:
+  - weight: 0.5
+    files:
+    - runs/seq_proto/emb/emb_{set}.npz
+    - runs/seq_proto/emb/emb_ep16_{set}.npz
+    - runs/seq_proto/emb/emb_ep13_{set}.npz
+  - weight: 0.5
+    in_eval: false
+    files:
+    - runs/seq_proto/emb/emb_old_hd18_{set}.npz
+    - runs/seq_proto/emb/emb_old_color2_{set}.npz
+    - runs/seq_proto/emb/emb_old_lp_{set}.npz
+    - runs/seq_proto/emb/emb_old_sqrt_{set}.npz
+  seq_files:
+  - runs/moveseq_b63call24/scores_{set}.npz
+  - runs/b80_hd1_{set}_s300/scores_{set}.npz
+  seq_weight: 1.0
+  save_scores: runs/b138_ep24/sub/ens126_{set}.npz
+  rerank:
+    file: runs/b104_pipeline/rerank_{set}.npz
+    weight: 0.0
+  sinkhorn_temperature: 0.03
+  sinkhorn_second_slot: 5.0
+  local_rerank:
+    weight: 0.0
+    c: 0.03
+    embeddings:
+    - runs/b104_pipeline/games_b63c_{set}.npz
+    - runs/b104_pipeline/games_b80enr_{set}.npz
+  submit:
+    sets:
+    - pub2
+    - priv2
+    base: runs/submissions/20261122_v2_seqonly_rerankB78025_twoslot003l5_postLR05_oldB82w10.csv
+    out: runs/b138_ep24/sub/no_rerank.csv
